@@ -1,0 +1,327 @@
+"""The ``report`` job: check the stage's output and call Step Functions.
+
+DESIGN §2.1 "OIDC callback role" and §2.2 step 6. ``report`` is the only
+job with ``id-token: write``; it holds no model credential and runs no
+repo or patch code. It reads the artifacts of its run as data, checks
+them, and calls ``SendTaskSuccess`` (a typed result) or
+``SendTaskFailure`` (the stage could not produce one).
+
+``python -m changeworks.jobs.report --dir DIR`` reads:
+
+* env ``TASK_TOKEN``, ``STAGE`` (``implement`` | ``verify``), ``ITEM``,
+  ``RUN_ID``, ``RUN_ATTEMPT``, and the upstream job results
+  ``PREPARE_RESULT``, ``IMPLEMENT_RESULT``, ``VERIFY_RESULT``,
+  ``REVIEW_RESULT`` (``success``, ``failure``, ``cancelled``,
+  ``skipped``);
+* ``DIR/cw-report-<name>/`` for each downloaded artifact: ``inputs``
+  (``spec.md``, ``spec.sha256``, ``readiness.json``), ``implement``
+  (``changes.patch``, ``claude.json``), ``verify`` (``evidence.json``,
+  ``spec.md``, ``spec.sha256``) and ``review`` (``review.json``).
+
+The ``SendTaskSuccess`` output carries small keys at the top (schema,
+stage, item, run, spec hash, base SHA, tree) for the state machine, and
+one ``record`` object that a Lambda writes to ``RUN#`` (the patch, usage,
+evidence, review), so state carries keys only (§2.1 MN-1).
+
+Rules decided where the design is silent:
+
+* The patch limit is 200,000 bytes (decimal KB, §2.1's "≤200 KB"); the
+  whole output must also fit ``SendTaskSuccess``'s 262,144 bytes. The
+  patch must be UTF-8 text (``git diff --binary`` of a UTF-8 tree);
+  anything else fails rather than being re-encoded past the limit.
+* An empty patch fails ``changeworks.implement.empty_patch``: there is
+  nothing to verify.
+* The spec hash is recomputed from the spec text the stage used and must
+  equal the hash the fetch function returned; the state machine then
+  compares it with Gate 1's (§2.2 step 5).
+* A stage that produced a typed result reports success even when the
+  result is "verify failed" or "refused": the state machine decides the
+  next step. Only a missing or invalid result is a task failure. Error
+  codes are ``changeworks.<stage>.<reason>``; the cause is a short JSON
+  object without the token, patch or holdout text.
+* From the Claude Code JSON result only metadata is kept (subtype,
+  is_error, turns, durations, usage, per-model usage, session ID, and an
+  error result's first 2000 characters for the error mapping of §2.2
+  step 6); never ``total_cost_usd`` (§2.5).
+* The task token is read from the environment, never printed, and never
+  put in an output or error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any, Protocol
+
+from changeworks.jobs import JobError, require_env
+from changeworks.untrusted import spec_hash
+
+PATCH_MAX_BYTES = 200_000
+OUTPUT_MAX_BYTES = 262_144
+CAUSE_MAX_CHARS = 32_768
+ERROR_MAX_CHARS = 256
+CLAUDE_KEYS = (
+    "type",
+    "subtype",
+    "is_error",
+    "num_turns",
+    "duration_ms",
+    "duration_api_ms",
+    "usage",
+    "modelUsage",
+    "session_id",
+    "api_error_status",
+)
+SCHEMA = "changeworks.report/1"
+
+
+class StepFunctions(Protocol):
+    """The two calls ``report`` makes (a boto3 ``stepfunctions`` client)."""
+
+    def send_task_success(self, **kwargs: Any) -> Any: ...
+
+    def send_task_failure(self, **kwargs: Any) -> Any: ...
+
+
+class StageFailed(JobError):
+    """The stage produced no usable result; ``code`` is the reason.
+
+    ``detail`` is the Claude Code metadata, if any, for the cause.
+    """
+
+    def __init__(self, code: str, message: str, detail: Any = None):
+        super().__init__(code, message)
+        self.detail = detail
+
+
+# --- checks ------------------------------------------------------------------
+
+
+def check_patch(path: Path) -> str:
+    """The patch text, if it exists, is non-empty, ≤200 KB and UTF-8."""
+    if not path.is_file():
+        raise StageFailed("missing_patch", "no patch artifact")
+    size = path.stat().st_size
+    if size == 0:
+        raise StageFailed("empty_patch", "the patch is empty")
+    if size > PATCH_MAX_BYTES:
+        raise StageFailed(
+            "patch_too_large",
+            f"the patch is {size} bytes; the limit is {PATCH_MAX_BYTES}",
+        )
+    try:
+        return path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise StageFailed("patch_not_utf8", "the patch is not UTF-8") from exc
+
+
+def check_spec(folder: Path) -> str:
+    """Recompute the spec hash and compare it with the fetched one."""
+    spec = folder / "spec.md"
+    expected = folder / "spec.sha256"
+    if not spec.is_file() or not expected.is_file():
+        raise StageFailed("missing_spec", "no spec or spec hash artifact")
+    want = expected.read_text(encoding="utf-8").strip()
+    got = spec_hash(spec.read_text(encoding="utf-8"))
+    if got != want:
+        raise StageFailed("spec_mismatch", "the spec hash does not match")
+    return got
+
+
+def claude_summary(path: Path) -> dict[str, Any] | None:
+    """Metadata from Claude Code's ``--output-format json`` result."""
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError, UnicodeDecodeError:
+        return {"unreadable": True}
+    if not isinstance(raw, dict):
+        return {"unreadable": True}
+    summary = {key: raw[key] for key in CLAUDE_KEYS if key in raw}
+    if raw.get("is_error") and isinstance(raw.get("result"), str):
+        summary["error_result"] = raw["result"][:2000]
+    if "structured_output" in raw:
+        summary["structured_output"] = raw["structured_output"]
+    return summary
+
+
+def _read_json(path: Path) -> Any:
+    if not path.is_file():
+        raise StageFailed("missing_result", f"no {path.name} artifact")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise StageFailed("bad_result", f"{path.name} is not JSON") from exc
+
+
+# --- building the output -----------------------------------------------------
+
+
+def _base_keys(stage: str, env: Mapping[str, str]) -> dict[str, Any]:
+    return {
+        "schema": SCHEMA,
+        "stage": stage,
+        "item": require_env(env, "ITEM"),
+        "run_id": env.get("RUN_ID", ""),
+        "run_attempt": env.get("RUN_ATTEMPT", ""),
+    }
+
+
+def build_implement(root: Path, env: Mapping[str, str]) -> dict[str, Any]:
+    """The implement run's output, or StageFailed."""
+    claude = claude_summary(root / "cw-report-implement" / "claude.json")
+    for job in ("PREPARE_RESULT", "IMPLEMENT_RESULT"):
+        result = env.get(job, "")
+        if result != "success":
+            stage = job.removesuffix("_RESULT").lower()
+            raise StageFailed(
+                f"{stage}_{result or 'unknown'}",
+                f"the {stage} job ended {result or 'without a result'}",
+                claude,
+            )
+    inputs = root / "cw-report-inputs"
+    spec = check_spec(inputs)
+    patch = check_patch(root / "cw-report-implement" / "changes.patch")
+    readiness_path = inputs / "readiness.json"
+    readiness = (
+        _read_json(readiness_path) if readiness_path.is_file() else None
+    )
+    output = _base_keys("implement", env)
+    output.update(
+        spec_sha256=spec,
+        base_sha=env.get("BASE_SHA", ""),
+        record={
+            "patch": patch,
+            "patch_bytes": len(patch.encode("utf-8")),
+            "patch_sha256": hashlib.sha256(patch.encode("utf-8")).hexdigest(),
+            "claude": claude,
+            "readiness": readiness,
+        },
+    )
+    return output
+
+
+def build_verify(root: Path, env: Mapping[str, str]) -> dict[str, Any]:
+    """The verify run's output (evidence and review), or StageFailed."""
+    if env.get("VERIFY_RESULT") != "success":
+        result = env.get("VERIFY_RESULT") or "unknown"
+        raise StageFailed(f"verify_{result}", f"the verify job ended {result}")
+    folder = root / "cw-report-verify"
+    spec = check_spec(folder)
+    evidence = _read_json(folder / "evidence.json")
+    if not isinstance(evidence, dict) or "decision" not in evidence:
+        raise StageFailed("bad_result", "evidence has no decision")
+    review = None
+    if evidence["decision"] == "pass":
+        claude = claude_summary(root / "cw-report-review" / "review.json")
+        if env.get("REVIEW_RESULT") != "success":
+            result = env.get("REVIEW_RESULT") or "unknown"
+            raise StageFailed(
+                f"review_{result}", f"the review job ended {result}", claude
+            )
+        if not claude or "structured_output" not in claude:
+            raise StageFailed(
+                "review_no_output", "the review gave no structured output"
+            )
+        review = claude
+    policy = evidence.get("policy") or {}
+    output = _base_keys("verify", env)
+    output.update(
+        spec_sha256=spec,
+        base_sha=policy.get("base_sha", ""),
+        tree=policy.get("tree"),
+        decision=evidence["decision"],
+        record={"evidence": evidence, "review": review},
+    )
+    return output
+
+
+def encode(output: Mapping[str, Any]) -> str:
+    """Compact JSON within SendTaskSuccess's size limit."""
+    text = json.dumps(output, separators=(",", ":"), sort_keys=True)
+    if len(text.encode("utf-8")) > OUTPUT_MAX_BYTES:
+        raise StageFailed(
+            "output_too_large",
+            f"the report is over {OUTPUT_MAX_BYTES} bytes",
+        )
+    return text
+
+
+def failure_fields(stage: str, failure: JobError) -> tuple[str, str]:
+    """``(error, cause)`` for SendTaskFailure, within its limits."""
+    error = f"changeworks.{stage}.{failure.code}"[:ERROR_MAX_CHARS]
+    detail = getattr(failure, "detail", None)
+    cause: dict[str, Any] = {"message": str(failure)}
+    if detail:
+        cause["claude"] = detail
+    text = json.dumps(cause, sort_keys=True)
+    if len(text) > CAUSE_MAX_CHARS:
+        text = json.dumps({"message": str(failure)[:1000]})
+    return error, text
+
+
+# --- entry point ------------------------------------------------------------
+
+
+def report(
+    root: Path, env: Mapping[str, str], client: StepFunctions
+) -> dict[str, str]:
+    """Build the stage's result and send it; return what was sent.
+
+    The returned summary never contains the token or the record.
+    """
+    token = require_env(env, "TASK_TOKEN")
+    stage = require_env(env, "STAGE")
+    if stage not in ("implement", "verify"):
+        raise JobError("bad-stage", f"unknown stage {stage!r}")
+    try:
+        build = build_implement if stage == "implement" else build_verify
+        output = encode(build(root, env))
+    except JobError as failure:
+        error, cause = failure_fields(stage, failure)
+        client.send_task_failure(taskToken=token, error=error, cause=cause)
+        return {"sent": "failure", "error": error}
+    client.send_task_success(taskToken=token, output=output)
+    return {"sent": "success", "bytes": str(len(output.encode("utf-8")))}
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    env: Mapping[str, str] | None = None,
+    client: StepFunctions | None = None,
+) -> int:
+    """CLI entry point; returns the exit code."""
+    parser = argparse.ArgumentParser(prog="changeworks.jobs.report")
+    parser.add_argument("--dir", type=Path, required=True)
+    args = parser.parse_args(argv)
+    env = os.environ if env is None else env
+    try:
+        if client is None:
+            import boto3
+
+            client = boto3.client("stepfunctions")
+        sent = report(args.dir, env, client)
+    except JobError as exc:
+        print(f"::error::report {exc.code}: {exc}", file=sys.stderr)
+        return 1
+    # Any client error: print its class only, never its message, which
+    # may quote the request (and so the task token).
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"::error::report could not call Step Functions: "
+            f"{type(exc).__name__}",
+            file=sys.stderr,
+        )
+        return 1
+    print(json.dumps(sent, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

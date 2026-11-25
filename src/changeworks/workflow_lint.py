@@ -1,0 +1,803 @@
+"""Lint a Changeworks workflow file (DESIGN §2.4, §8 "Local tests").
+
+``lint(path_or_text)`` returns every :class:`Finding`; an empty list
+means the workflow may be installed. ``python -m
+changeworks.workflow_lint <file>...`` prints the findings and exits 1
+if there are any.
+
+Rules (``Finding.rule``), each checked statically, nothing executed:
+
+``parse-error``
+    the file is not a YAML mapping.
+``missing-permissions``
+    no top-level ``permissions`` key.
+``forbidden-trigger``
+    ``pull_request_target``, or any trigger whose name ends in
+    ``comment`` (``issue_comment``, ``pull_request_review_comment``,
+    ``discussion_comment``, ``commit_comment``).
+``id-token-outside-report``
+    an ``id-token`` permission other than ``none`` at workflow level or
+    in any job other than ``report``.
+``broad-permissions``
+    ``permissions: write-all`` or ``read-all`` anywhere (``write-all``
+    includes ``id-token``).
+``model-credential-scope``
+    ``CLAUDE_CODE_OAUTH_TOKEN``, ``ANTHROPIC_API_KEY`` or
+    ``ANTHROPIC_AUTH_TOKEN`` (as an env key or a ``secrets.`` reference)
+    anywhere except the ``env:`` of a step whose ``run`` invokes
+    ``claude``; also ``secrets: inherit`` and ``toJSON(secrets)``.
+``both-credentials``
+    one ``claude`` step that can see an API key and the plan token (an
+    ``ANTHROPIC_API_KEY`` always wins in ``-p``; §2.4 "Credentials").
+``claude-lockdown``
+    a ``claude`` invocation without ``--setting-sources user``,
+    ``--strict-mcp-config``, ``--permission-mode dontAsk``, an integer
+    ``--max-turns``, a pinned ``--model`` (``claude-*``, not an alias,
+    not ``*-latest``), or a ``--settings`` file or inline JSON with
+    ``disableAllHooks: true``, ``sandbox.enabled: true``,
+    ``sandbox.failIfUnavailable: true``,
+    ``sandbox.allowUnsandboxedCommands: false`` and a
+    ``sandbox.network.allowedDomains`` list; or one that has neither
+    ``--allowedTools`` nor ``--tools ""``, has ``--tools ""`` without
+    ``--json-schema``, or passes ``--dangerously-skip-permissions``,
+    ``--allow-dangerously-skip-permissions``, ``--mcp-config`` or
+    ``--plugin-dir``.
+``web-tools``
+    ``WebFetch`` or ``WebSearch`` in ``--allowedTools``, ``--tools`` or
+    the settings' ``permissions.allow``.
+``unpinned-action``
+    a ``uses:`` that is not ``owner/repo[/path]@<40 hex>``, a local
+    ``./`` action, or a ``docker://`` image without ``@sha256:``.
+``placeholder-sha``
+    a ``uses:`` pinned to an obviously fake SHA (one repeated
+    character) or marked ``PLACEHOLDER`` in its line's comment.
+``install-placeholder``
+    an install-time token such as ``__FACTORY_COMMIT__`` left in a
+    non-comment line (templates/README.md says what to fill in).
+``unpinned-package``
+    a ``git+https://...@<ref>`` whose ref is not a 40-hex commit.
+``persist-credentials``
+    an ``actions/checkout`` step without ``persist-credentials: false``.
+``implement-timeout``
+    a job ``implement`` without an integer ``timeout-minutes`` in 1-35.
+``secrets-in-verify``
+    any ``secrets`` reference in the ``verify`` job, or a non-model
+    secret in workflow-level ``env`` (which ``verify`` inherits).
+``expression-in-run``
+    ``${{`` inside a ``run:`` script; values go through ``env:``
+    (GitHub's script-injection guidance).
+
+Decisions where the design is silent:
+
+* The checks above are the minimum the design names plus the cheap ones
+  that close an obvious bypass of them (``write-all``, ``secrets:
+  inherit``, ``toJSON(secrets)``, the unsandboxed retry, expressions in
+  scripts). ``persist-credentials`` is required on every checkout, not
+  only in ``implement``.
+* Job identity is the job id: only the job named ``report`` may hold
+  ``id-token``; only ``verify`` is checked for secrets.
+* A ``claude`` invocation is a shell command (split on ``;``, ``&&``,
+  ``||``, ``|``, newlines, after joining ``\\`` continuations) whose
+  command word is ``claude`` or ends in ``/claude``, after any leading
+  ``VAR=value``, ``env``, ``exec``, ``command``, ``nice`` or
+  ``timeout N``.
+* ``$NAME`` and ``${NAME}`` in flag values resolve from the step, job
+  and workflow ``env`` (literal values only); ``$GITHUB_WORKSPACE`` is
+  the repo root. A relative ``--settings`` path resolves against the
+  repo root: the workflow file's ``.github/workflows/..`` parent, or
+  the ``repo_root`` argument. A settings value that cannot be resolved
+  is a ``claude-lockdown`` finding: unchecked means unsafe.
+* ``lint`` takes a :class:`~pathlib.Path` (read as a file) or a ``str``
+  (read as a file if it names an existing file and has no newline,
+  otherwise linted as YAML text).
+
+Not checked here (cloud only, DESIGN §2.4 table): that the callback role
+refuses a branch copy of ``changeworks.yml`` or the baseline workflow.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import sys
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+MODEL_KEYS = frozenset(
+    {"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}
+)
+PLAN_KEY = "CLAUDE_CODE_OAUTH_TOKEN"
+API_KEYS = frozenset({"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"})
+MODEL_ALIASES = frozenset(
+    {"haiku", "sonnet", "opus", "fable", "default", "best", "opusplan"}
+)
+WEB_TOOLS = ("webfetch", "websearch")
+FORBIDDEN_FLAGS = (
+    "--dangerously-skip-permissions",
+    "--allow-dangerously-skip-permissions",
+    "--mcp-config",
+    "--plugin-dir",
+)
+IMPLEMENT_MAX_MINUTES = 35
+
+_SHA = re.compile(r"[0-9a-f]{40}")
+_ACTION = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[^@\s]+)?@(\S+)")
+_SECRET_REF = re.compile(r"secrets\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)")
+_ANY_SECRET = re.compile(r"secrets\s*[.\[]", re.IGNORECASE)
+_TOJSON_SECRETS = re.compile(r"tojson\s*\(\s*secrets\s*\)", re.IGNORECASE)
+_INSTALL_TOKEN = re.compile(r"__[A-Z][A-Z0-9_]*__")
+_GIT_URL_REF = re.compile(r"git\+https?://[^\s\"'@]+@([^\s\"'#]+)")
+_VAR = re.compile(
+    r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))"
+)
+_SEPARATORS = frozenset({";", "&&", "||", "|", "&", "(", ")", "\n"})
+_REDIRECTS = frozenset({"<", ">", ">>", "<<", "<<<", ">&", "<&", "2>"})
+_PREFIX_WORDS = frozenset({"env", "exec", "command", "nice", "sudo"})
+
+
+@dataclass(frozen=True)
+class Finding:
+    """One broken rule: its code, a message, and where it was found."""
+
+    rule: str
+    message: str
+    where: str
+
+    def __str__(self) -> str:
+        return f"{self.where}: [{self.rule}] {self.message}"
+
+
+# --- entry point ------------------------------------------------------------
+
+
+def lint(
+    path_or_text: str | Path, *, repo_root: Path | None = None
+) -> list[Finding]:
+    """Every finding for one workflow file or YAML text."""
+    text, root = _load(path_or_text, repo_root)
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        return [Finding("parse-error", f"not valid YAML: {exc}", "file")]
+    if not isinstance(doc, dict):
+        return [Finding("parse-error", "not a YAML mapping", "file")]
+    return _Linter(doc, text, root).run()
+
+
+def _load(
+    path_or_text: str | Path, repo_root: Path | None
+) -> tuple[str, Path | None]:
+    path: Path | None = None
+    if isinstance(path_or_text, Path):
+        path = path_or_text
+    elif "\n" not in path_or_text and Path(path_or_text).is_file():
+        path = Path(path_or_text)
+    if path is None:
+        return str(path_or_text), repo_root
+    text = path.read_text(encoding="utf-8")
+    if repo_root is None:
+        parent = path.resolve().parent
+        is_installed = (
+            parent.name == "workflows" and parent.parent.name == ".github"
+        )
+        repo_root = parent.parent.parent if is_installed else parent
+    return text, repo_root
+
+
+# --- the linter -------------------------------------------------------------
+
+
+class _Linter:
+    def __init__(self, doc: dict[Any, Any], text: str, root: Path | None):
+        self.doc = doc
+        self.text = text
+        self.root = root
+        self.findings: list[Finding] = []
+        jobs = doc.get("jobs")
+        self.jobs: dict[str, Any] = jobs if isinstance(jobs, dict) else {}
+
+    def add(self, rule: str, message: str, where: str) -> None:
+        finding = Finding(rule, message, where)
+        if finding not in self.findings:
+            self.findings.append(finding)
+
+    def run(self) -> list[Finding]:
+        self.permissions()
+        self.triggers()
+        self.credentials()
+        self.claude_steps()
+        self.actions()
+        self.raw_text()
+        self.checkouts()
+        self.implement_timeout()
+        self.verify_secrets()
+        self.run_expressions()
+        return self.findings
+
+    # -- permissions and triggers --------------------------------------------
+
+    def permissions(self) -> None:
+        if "permissions" not in self.doc:
+            self.add(
+                "missing-permissions",
+                "set top-level permissions (use {} and grant per job)",
+                "permissions",
+            )
+        places: list[tuple[str, str | None, Any]] = [
+            ("permissions", None, self.doc.get("permissions"))
+        ]
+        for name, job in self.jobs.items():
+            if isinstance(job, dict) and "permissions" in job:
+                places.append(
+                    (f"jobs.{name}.permissions", str(name), job["permissions"])
+                )
+        for where, job_name, perms in places:
+            if perms in ("write-all", "read-all"):
+                self.add(
+                    "broad-permissions",
+                    f"{perms} grants every scope; list scopes instead",
+                    where,
+                )
+            if not isinstance(perms, dict):
+                continue
+            level = perms.get("id-token")
+            if level is None or str(level) == "none":
+                continue
+            if job_name != "report":
+                self.add(
+                    "id-token-outside-report",
+                    "only the report job may hold id-token",
+                    f"{where}.id-token",
+                )
+
+    def triggers(self) -> None:
+        on = self.doc.get("on", self.doc.get(True))
+        if isinstance(on, str):
+            names = [on]
+        elif isinstance(on, (list, dict)):
+            names = [str(n) for n in on]
+        else:
+            names = []
+        for name in names:
+            if name == "pull_request_target" or name.endswith("comment"):
+                self.add(
+                    "forbidden-trigger",
+                    f"{name} runs on others' input; use workflow_dispatch",
+                    f"on.{name}",
+                )
+
+    # -- credentials ----------------------------------------------------------
+
+    def credentials(self) -> None:
+        for where, key, value in _walk(self.doc, ""):
+            allowed = self._claude_env_slot(where)
+            if key == "secrets" and value == "inherit":
+                self.add(
+                    "model-credential-scope",
+                    "secrets: inherit hands every secret to the callee",
+                    where,
+                )
+            if isinstance(value, str) and _TOJSON_SECRETS.search(value):
+                self.add(
+                    "model-credential-scope",
+                    "toJSON(secrets) exposes every secret",
+                    where,
+                )
+            named = isinstance(key, str) and key in MODEL_KEYS
+            refs = (
+                {m.upper() for m in _SECRET_REF.findall(value)}
+                if isinstance(value, str)
+                else set()
+            )
+            if (named or refs & MODEL_KEYS) and not allowed:
+                self.add(
+                    "model-credential-scope",
+                    "the model credential may appear only in the env: of "
+                    "the one step that runs claude",
+                    where,
+                )
+        for name, job in self.jobs.items():
+            for index, step in _steps(job):
+                env = step.get("env")
+                if not _invokes_claude(step) or not isinstance(env, dict):
+                    continue
+                keys = set(env) & MODEL_KEYS
+                if PLAN_KEY in keys and keys & API_KEYS:
+                    self.add(
+                        "both-credentials",
+                        "an API key always wins over the plan token in -p; "
+                        "give the claude step one credential",
+                        f"jobs.{name}.steps[{index}].env",
+                    )
+
+    def _claude_env_slot(self, where: str) -> bool:
+        match = re.fullmatch(
+            r"jobs\.([^.]+)\.steps\[(\d+)\]\.env\.[^.]+", where
+        )
+        if not match:
+            return False
+        job = self.jobs.get(match.group(1))
+        steps = job.get("steps") if isinstance(job, dict) else None
+        if not isinstance(steps, list):
+            return False
+        step = steps[int(match.group(2))]
+        return isinstance(step, dict) and _invokes_claude(step)
+
+    # -- claude invocations ---------------------------------------------------
+
+    def claude_steps(self) -> None:
+        workflow_env = _literal_env(self.doc.get("env"))
+        for name, job in self.jobs.items():
+            job_env = _literal_env(job.get("env"))
+            for index, step in _steps(job):
+                run = step.get("run")
+                if not isinstance(run, str):
+                    continue
+                env = {
+                    **workflow_env,
+                    **job_env,
+                    **_literal_env(step.get("env")),
+                }
+                where = f"jobs.{name}.steps[{index}]"
+                for argv in claude_invocations(run):
+                    self.check_claude(argv, env, where)
+
+    def check_claude(
+        self, argv: list[str], env: Mapping[str, str], where: str
+    ) -> None:
+        flags = _parse_flags(argv[1:])
+
+        def lockdown(message: str) -> None:
+            self.add("claude-lockdown", message, where)
+
+        def value(flag: str) -> str | None:
+            values = flags.get(flag)
+            if not values:
+                return None
+            return self._resolve(values[0], env)
+
+        if value("--setting-sources") != "user":
+            lockdown("claude must pass --setting-sources user")
+        if "--strict-mcp-config" not in flags:
+            lockdown("claude must pass --strict-mcp-config")
+        if value("--permission-mode") != "dontAsk":
+            lockdown("claude must pass --permission-mode dontAsk")
+        turns = value("--max-turns")
+        if turns is None or not turns.isdigit() or int(turns) < 1:
+            lockdown("claude must pass an integer --max-turns")
+        model = value("--model")
+        if not _pinned_model(model):
+            lockdown(f"claude must pass a pinned --model, not {model!r}")
+        for flag in FORBIDDEN_FLAGS:
+            if flag in flags:
+                lockdown(f"claude must not pass {flag}")
+        allowed = flags.get("--allowedTools", []) + flags.get(
+            "--allowed-tools", []
+        )
+        tools = flags.get("--tools")
+        toolless = tools is not None and tools[:1] == [""]
+        if not allowed and not toolless:
+            lockdown('claude must pass --allowedTools or --tools ""')
+        if toolless and "--json-schema" not in flags:
+            lockdown("a tool-less claude call must pass --json-schema")
+        for tool_value in allowed:
+            if _unscoped_bash(tool_value):
+                self.add(
+                    "unscoped-bash",
+                    "Bash must be scoped to commands, e.g. "
+                    f"'Bash(uv run pytest *)', not {tool_value!r}",
+                    where,
+                )
+        for tool_value in allowed + (tools or []):
+            if _names_web_tool(tool_value):
+                self.add(
+                    "web-tools",
+                    f"WebFetch/WebSearch are not allowed: {tool_value!r}",
+                    where,
+                )
+        self.check_settings(value("--settings"), flags, where)
+
+    def check_settings(
+        self, raw: str | None, flags: Mapping[str, list[str]], where: str
+    ) -> None:
+        if "--settings" not in flags:
+            self.add("claude-lockdown", "claude must pass --settings", where)
+            return
+        settings, problem = self._read_settings(raw)
+        if settings is None:
+            self.add("claude-lockdown", problem, where)
+            return
+        sandbox = settings.get("sandbox")
+        sandbox = sandbox if isinstance(sandbox, dict) else {}
+        network = sandbox.get("network")
+        network = network if isinstance(network, dict) else {}
+        required = (
+            (settings.get("disableAllHooks") is True, "disableAllHooks: true"),
+            (sandbox.get("enabled") is True, "sandbox.enabled: true"),
+            (
+                sandbox.get("failIfUnavailable") is True,
+                "sandbox.failIfUnavailable: true",
+            ),
+            (
+                sandbox.get("allowUnsandboxedCommands") is False,
+                "sandbox.allowUnsandboxedCommands: false",
+            ),
+            (
+                isinstance(network.get("allowedDomains"), list),
+                "a sandbox.network.allowedDomains list",
+            ),
+        )
+        for ok, what in required:
+            if not ok:
+                self.add(
+                    "claude-lockdown", f"claude settings need {what}", where
+                )
+        perms = settings.get("permissions")
+        allow = perms.get("allow") if isinstance(perms, dict) else None
+        for rule in allow if isinstance(allow, list) else []:
+            if isinstance(rule, str) and _names_web_tool(rule):
+                self.add(
+                    "web-tools",
+                    f"settings allow a web tool: {rule!r}",
+                    where,
+                )
+
+    def _read_settings(
+        self, raw: str | None
+    ) -> tuple[dict[str, Any] | None, str]:
+        if raw is None:
+            return None, "claude --settings value could not be resolved"
+        if raw.lstrip().startswith("{"):
+            try:
+                loaded = json.loads(raw)
+            except json.JSONDecodeError:
+                return None, "claude --settings inline JSON is invalid"
+            if not isinstance(loaded, dict):
+                return None, "claude --settings must be a JSON object"
+            return loaded, ""
+        if self.root is None:
+            return None, f"no repo root to resolve --settings {raw!r}"
+        if Path(raw).is_absolute() or "$" in raw:
+            return None, f"--settings {raw!r} is outside the repo"
+        path = (self.root / raw).resolve()
+        if not path.is_relative_to(self.root.resolve()):
+            return None, f"--settings {raw!r} is outside the repo"
+        if not path.is_file():
+            return None, f"--settings file {raw!r} not found in the repo"
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        except OSError, json.JSONDecodeError:
+            return None, f"--settings file {raw!r} is not valid JSON"
+        if not isinstance(loaded, dict):
+            return None, f"--settings file {raw!r} is not a JSON object"
+        return loaded, ""
+
+    def _resolve(self, raw: str, env: Mapping[str, str]) -> str:
+        def sub(match: re.Match[str]) -> str:
+            name = match.group(1) or match.group(2)
+            if name == "GITHUB_WORKSPACE":
+                return "."
+            return env.get(name, match.group(0))
+
+        resolved = raw
+        for _ in range(3):  # env values may name other env values
+            resolved = _VAR.sub(sub, resolved)
+        resolved = resolved.removeprefix("./")
+        return resolved
+
+    # -- actions, raw text, checkouts -----------------------------------------
+
+    def actions(self) -> None:
+        marked = _placeholder_lines(self.text)
+        for where, key, value in _walk(self.doc, ""):
+            if key != "uses" or not isinstance(value, str):
+                continue
+            if value in marked:
+                self.add(
+                    "placeholder-sha",
+                    f"{value} is pinned to a placeholder; resolve the tag "
+                    "to its commit SHA",
+                    where,
+                )
+                continue
+            problem = _pin_problem(value)
+            if problem == "placeholder":
+                self.add(
+                    "placeholder-sha",
+                    f"{value} is pinned to a placeholder SHA",
+                    where,
+                )
+            elif problem:
+                self.add("unpinned-action", f"{value}: {problem}", where)
+
+    def raw_text(self) -> None:
+        for number, line in enumerate(self.text.splitlines(), start=1):
+            code = _strip_comment(line)
+            for token in _INSTALL_TOKEN.findall(code):
+                self.add(
+                    "install-placeholder",
+                    f"{token} must be filled in at install",
+                    f"line {number}",
+                )
+            for ref in _GIT_URL_REF.findall(code):
+                if not _SHA.fullmatch(ref) and not _INSTALL_TOKEN.search(ref):
+                    self.add(
+                        "unpinned-package",
+                        f"git+ URL pinned to {ref!r}, not a commit SHA",
+                        f"line {number}",
+                    )
+
+    def checkouts(self) -> None:
+        for name, job in self.jobs.items():
+            for index, step in _steps(job):
+                uses = step.get("uses")
+                if not (
+                    isinstance(uses, str)
+                    and uses.startswith("actions/checkout@")
+                ):
+                    continue
+                with_ = step.get("with")
+                persist = (
+                    with_.get("persist-credentials")
+                    if isinstance(with_, dict)
+                    else None
+                )
+                if persist is not False and str(persist).lower() != "false":
+                    self.add(
+                        "persist-credentials",
+                        "actions/checkout must set persist-credentials: false",
+                        f"jobs.{name}.steps[{index}]",
+                    )
+
+    def implement_timeout(self) -> None:
+        job = self.jobs.get("implement")
+        if not isinstance(job, dict):
+            return
+        minutes = job.get("timeout-minutes")
+        ok = (
+            isinstance(minutes, int)
+            and not isinstance(minutes, bool)
+            and 0 < minutes <= IMPLEMENT_MAX_MINUTES
+        )
+        if not ok:
+            self.add(
+                "implement-timeout",
+                f"implement needs timeout-minutes of 1-"
+                f"{IMPLEMENT_MAX_MINUTES}, got {minutes!r}",
+                "jobs.implement.timeout-minutes",
+            )
+
+    def verify_secrets(self) -> None:
+        job = self.jobs.get("verify")
+        if isinstance(job, dict):
+            for where, key, value in _walk(job, "jobs.verify"):
+                if key == "secrets" or (
+                    isinstance(value, str) and _ANY_SECRET.search(value)
+                ):
+                    self.add(
+                        "secrets-in-verify",
+                        "the verify job runs patch code and holds no secrets",
+                        where,
+                    )
+        env = self.doc.get("env")
+        for key, value in env.items() if isinstance(env, dict) else []:
+            if key in MODEL_KEYS or not isinstance(value, str):
+                continue
+            refs = {m.upper() for m in _SECRET_REF.findall(value)}
+            if _ANY_SECRET.search(value) and not refs & MODEL_KEYS:
+                self.add(
+                    "secrets-in-verify",
+                    "a workflow-level secret reaches the verify job",
+                    f"env.{key}",
+                )
+
+    def run_expressions(self) -> None:
+        for name, job in self.jobs.items():
+            for index, step in _steps(job):
+                run = step.get("run")
+                if isinstance(run, str) and "${{" in run:
+                    self.add(
+                        "expression-in-run",
+                        "pass ${{ }} values through env:, not into the script",
+                        f"jobs.{name}.steps[{index}].run",
+                    )
+
+
+# --- claude command parsing -------------------------------------------------
+
+
+def claude_invocations(script: str) -> list[list[str]]:
+    """Every ``claude`` command in a shell script, as argv lists."""
+    joined = re.sub(r"\\\r?\n", " ", script)
+    found: list[list[str]] = []
+    for command in _commands(joined):
+        argv = _strip_prefix(command)
+        if argv and (argv[0] == "claude" or argv[0].endswith("/claude")):
+            found.append(argv)
+    return found
+
+
+def _commands(script: str) -> Iterator[list[str]]:
+    for line in script.split("\n"):
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            tokens = list(lexer)
+        except ValueError:  # unbalanced quotes: keep what can be read
+            tokens = line.split()
+        current: list[str] = []
+        skip_next = False
+        for token in tokens:
+            if skip_next:
+                skip_next = False
+                continue
+            if token in _SEPARATORS:
+                if current:
+                    yield current
+                current = []
+            elif token in _REDIRECTS:
+                skip_next = True
+            else:
+                current.append(token)
+        if current:
+            yield current
+
+
+def _strip_prefix(argv: list[str]) -> list[str]:
+    index = 0
+    while index < len(argv):
+        word = argv[index]
+        if (
+            re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word)
+            or word in _PREFIX_WORDS
+        ):
+            index += 1
+        elif word == "timeout":
+            index += 2
+        else:
+            break
+    return argv[index:]
+
+
+def _parse_flags(args: list[str]) -> dict[str, list[str]]:
+    """Map each ``--flag`` to the values after it (until the next flag).
+
+    ``--flag=value`` is split. Short flags such as ``-p`` take no value.
+    """
+    flags: dict[str, list[str]] = {}
+    current: str | None = None
+    for arg in args:
+        if arg.startswith("--"):
+            name, eq, inline = arg.partition("=")
+            current = name
+            flags.setdefault(name, [])
+            if eq:
+                flags[name].append(inline)
+        elif arg.startswith("-") and len(arg) > 1 and arg != "-":
+            current = None
+        elif current is not None:
+            flags[current].append(arg)
+    return flags
+
+
+def _invokes_claude(step: Mapping[str, Any]) -> bool:
+    run = step.get("run")
+    return isinstance(run, str) and bool(claude_invocations(run))
+
+
+def _pinned_model(model: str | None) -> bool:
+    if not model or model.lower() in MODEL_ALIASES:
+        return False
+    return model.startswith("claude-") and not model.endswith("latest")
+
+
+def _unscoped_bash(value: str) -> bool:
+    """True if an ``--allowedTools`` value allows any shell command.
+
+    A bare ``Bash`` (or ``Bash(*)``, ``Bash( )``) would let the agent run
+    ``env`` or read ``/proc/*/environ``; only command-scoped rules pass,
+    matching ``engines.claude_code.allowed_tools`` (DESIGN §2.4).
+    """
+    for part in re.split(r",(?![^(]*\))", value):
+        rule = part.strip()
+        if rule == "Bash" or re.fullmatch(r"Bash\(\s*\*?\s*\)", rule):
+            return True
+        if rule.startswith("Bash(*"):
+            return True
+    return False
+
+
+def _names_web_tool(value: str) -> bool:
+    lowered = value.lower()
+    return any(tool in lowered for tool in WEB_TOOLS)
+
+
+# --- helpers ---------------------------------------------------------------
+
+
+def _walk(node: Any, where: str) -> Iterator[tuple[str, Any, Any]]:
+    """Yield ``(path, key, value)`` for every mapping entry and item."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            path = f"{where}.{key}" if where else str(key)
+            yield path, key, value
+            yield from _walk(value, path)
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            path = f"{where}[{index}]"
+            yield path, None, value
+            yield from _walk(value, path)
+
+
+def _steps(job: Any) -> Iterator[tuple[int, dict[str, Any]]]:
+    steps = job.get("steps") if isinstance(job, dict) else None
+    for index, step in enumerate(steps if isinstance(steps, list) else []):
+        if isinstance(step, dict):
+            yield index, step
+
+
+def _literal_env(env: Any) -> dict[str, str]:
+    if not isinstance(env, dict):
+        return {}
+    return {
+        str(k): str(v)
+        for k, v in env.items()
+        if isinstance(v, (str, int, float)) and "${{" not in str(v)
+    }
+
+
+def _pin_problem(uses: str) -> str | None:
+    if uses.startswith(("./", "../")):
+        return "local actions run code from the workspace; pin a repo"
+    if uses.startswith("docker://"):
+        if "@sha256:" in uses:
+            return None
+        return "docker images must be pinned by @sha256: digest"
+    match = _ACTION.fullmatch(uses)
+    if not match:
+        return "not owner/repo@<sha>"
+    ref = match.group(2)
+    if not _SHA.fullmatch(ref):
+        return f"pinned to {ref!r}, not a full 40-hex commit SHA"
+    if len(set(ref)) == 1:
+        return "placeholder"
+    return None
+
+
+def _placeholder_lines(text: str) -> set[str]:
+    marked: set[str] = set()
+    for line in text.splitlines():
+        match = re.search(r"uses:\s*([^\s#]+)", line)
+        if match and re.search(r"#.*placeholder", line, re.IGNORECASE):
+            marked.add(match.group(1).strip("'\""))
+    return marked
+
+
+def _strip_comment(line: str) -> str:
+    stripped = line.lstrip()
+    if stripped.startswith("#"):
+        return ""
+    return re.split(r"\s#", line, maxsplit=1)[0]
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Lint each file named on the command line."""
+    paths = sys.argv[1:] if argv is None else argv
+    if not paths:
+        print("usage: python -m changeworks.workflow_lint FILE...")
+        return 2
+    failed = False
+    for name in paths:
+        for finding in lint(Path(name)):
+            failed = True
+            print(f"{name}: {finding}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,86 @@
+# Changeworks issue form for the `bug` class (DESIGN §3).
+# Install as .github/ISSUE_TEMPLATE/factory-bug.yml. The course gives this
+# one; learners write the other five (test, docs, lint-types, deps-fix,
+# small-feature) in the same shape.
+#
+# A bug is accepted when it has a reproduction and expected vs actual
+# behaviour; the factory then proves it with a repro test that fails on
+# the base commit and passes on the fix.
+#
+# The form adds no labels: only an allow-listed maintainer adds
+# `factory:candidate`, and every other factory label is the factory's.
+# Everything typed here is untrusted data to the factory: it never picks
+# tools, class, risk or status.
+name: Factory bug
+description: A bug the factory can fix with a reproducing test.
+title: "bug: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This form is for the Changeworks factory. A maintainer decides
+        whether to hand it over by adding the `factory:candidate` label.
+        Never paste secrets, tokens or personal data: issue text is
+        public and is read by a model.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What is wrong
+      description: One or two sentences.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: >-
+        The smallest command, input or test that shows the bug, run
+        from a clean clone.
+      placeholder: |
+        uv run python -c "from billing import total; print(total([]))"
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: Output, traceback or wrong value, copied exactly.
+      render: text
+    validations:
+      required: true
+
+  - type: input
+    id: where
+    attributes:
+      label: Where it lives (optional)
+      description: Module, file or function, if you know it.
+      placeholder: src/billing/totals.py
+
+  - type: input
+    id: commit
+    attributes:
+      label: Commit or version (optional)
+      placeholder: main at 1a2b3c4
+
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: >-
+            The fix should not need changes to CI, dependencies, the
+            lockfile, .github/, .claude/ or infrastructure.
+          required: true
+        - label: This issue contains no secrets or personal data.
+          required: true

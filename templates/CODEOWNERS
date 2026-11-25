@@ -1,0 +1,31 @@
+# Changeworks CODEOWNERS (DESIGN §2.3 "GitHub enforcement", §2.4).
+# Install as .github/CODEOWNERS and replace __CODE_OWNER__ with your
+# GitHub login. It lists only the protected paths, so the ruleset's
+# "require review from Code Owners" blocks factory merges that touch
+# them and nothing else. Keep it in step with
+# changeworks.contract.PROTECTED_PATHS.
+
+# Workflows, issue forms, this file and the Claude settings file
+.github/                @__CODE_OWNER__
+
+# Claude Code configuration the agent must never change
+.claude/                @__CODE_OWNER__
+.mcp.json               @__CODE_OWNER__
+CLAUDE.md               @__CODE_OWNER__
+CLAUDE.local.md         @__CODE_OWNER__
+
+# The factory's policy for this repo, and ownership itself
+factory.toml            @__CODE_OWNER__
+CODEOWNERS              @__CODE_OWNER__
+
+# Lockfiles
+*.lock                  @__CODE_OWNER__
+package-lock.json       @__CODE_OWNER__
+npm-shrinkwrap.json     @__CODE_OWNER__
+pnpm-lock.yaml          @__CODE_OWNER__
+bun.lockb               @__CODE_OWNER__
+go.sum                  @__CODE_OWNER__
+
+# Infrastructure
+/infra/                 @__CODE_OWNER__
+/cdk.json               @__CODE_OWNER__
