@@ -66,6 +66,12 @@ Rules (``Finding.rule``), each checked statically, nothing executed:
 ``expression-in-run``
     ``${{`` inside a ``run:`` script; values go through ``env:``
     (GitHub's script-injection guidance).
+``think-lockdown``
+    a job ``think`` (a model stage's tool-less run) that checks out the
+    repository (any ``actions/checkout`` step), has ``permissions`` other
+    than ``{}`` (so no ``id-token`` and no token scope), or runs a
+    ``claude`` call that could use a tool: ``--tools`` must be given and
+    be exactly ``""``, and every ``--allowedTools`` value must be ``""``.
 
 Decisions where the design is silent:
 
@@ -75,7 +81,9 @@ Decisions where the design is silent:
   scripts). ``persist-credentials`` is required on every checkout, not
   only in ``implement``.
 * Job identity is the job id: only the job named ``report`` may hold
-  ``id-token``; only ``verify`` is checked for secrets.
+  ``id-token``; only ``verify`` is checked for secrets; only ``think``
+  is held to ``think-lockdown`` (its ``id-token`` is also
+  ``id-token-outside-report``).
 * A ``claude`` invocation is a shell command (split on ``;``, ``&&``,
   ``||``, ``|``, newlines, after joining ``\\`` continuations) whose
   command word is ``claude`` or ends in ``/claude``, after any leading
@@ -217,6 +225,7 @@ class _Linter:
         self.implement_timeout()
         self.verify_secrets()
         self.run_expressions()
+        self.think_job()
         return self.findings
 
     # -- permissions and triggers --------------------------------------------
@@ -595,6 +604,43 @@ class _Linter:
                     "a workflow-level secret reaches the verify job",
                     f"env.{key}",
                 )
+
+    def think_job(self) -> None:
+        job = self.jobs.get("think")
+        if not isinstance(job, dict):
+            return
+
+        def add(message: str, where: str) -> None:
+            self.add("think-lockdown", message, where)
+
+        if job.get("permissions") != {}:
+            add(
+                "the think job needs permissions: {} (no token scope, no "
+                "id-token)",
+                "jobs.think.permissions",
+            )
+        for index, step in _steps(job):
+            uses = step.get("uses")
+            where = f"jobs.think.steps[{index}]"
+            if isinstance(uses, str) and uses.startswith("actions/checkout"):
+                add("the think job must not check out the repository", where)
+            run = step.get("run")
+            for argv in claude_invocations(
+                run if isinstance(run, str) else ""
+            ):
+                flags = _parse_flags(argv[1:])
+                tools = flags.get("--tools")
+                if tools != [""]:
+                    add('a think claude call must pass --tools ""', where)
+                allowed = flags.get("--allowedTools", []) + flags.get(
+                    "--allowed-tools", []
+                )
+                if any(value != "" for value in allowed):
+                    add(
+                        "a think claude call may allow no tool: "
+                        f"{[v for v in allowed if v]!r}",
+                        where,
+                    )
 
     def run_expressions(self) -> None:
         for name, job in self.jobs.items():

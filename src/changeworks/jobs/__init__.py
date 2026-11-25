@@ -16,10 +16,11 @@ Rules decided here where the design is silent:
   $0.25, 40 turns and 30 minutes per run, 2 CI rounds.
 * The fetch function's contract: ``POST`` JSON ``{"item", "stage",
   "nonce"}`` over HTTPS; the reply is one JSON object
-  (:class:`ImplementPayload` or :class:`VerifyPayload`), at most 4 MiB.
-  The implement run's ``prepare`` job fetches the approved spec the same
-  way verify fetches patch and holdouts, so the dispatch inputs stay
-  stage, item, task token and nonce.
+  (:class:`ImplementPayload`, :class:`VerifyPayload` or
+  :class:`ThinkPayload`), at most 4 MiB. The implement run's ``prepare``
+  job fetches the approved spec the same way verify fetches patch and
+  holdouts, and a think run fetches its prompt and schema, so the
+  dispatch inputs stay stage, item, task token and nonce.
 * A payload's ``spec_sha256`` must equal ``spec_hash(spec)`` or the job
   stops before anything else runs.
 * ``item`` must look like ``W-<repoId>-<issue>-<n>`` (§2.1) and the nonce
@@ -202,6 +203,37 @@ class VerifyPayload(_Payload):
         return self
 
 
+THINK_PROMPT_MAX_CHARS = 200_000
+THINK_SCHEMA_MAX_CHARS = 20_000
+
+
+class ThinkPayload(_Strict):
+    """What a think run fetches: a prompt and a JSON schema, nothing else.
+
+    The prompt already holds the untrusted text inside
+    :func:`~changeworks.untrusted.delimit` fences; ``schema`` is the JSON
+    schema text the model's ``--json-schema`` output must fit.
+    """
+
+    item: str
+    prompt: str = Field(min_length=1, max_length=THINK_PROMPT_MAX_CHARS)
+    schema_: str = Field(
+        alias="schema", min_length=2, max_length=THINK_SCHEMA_MAX_CHARS
+    )
+
+    @model_validator(mode="after")
+    def _checked(self) -> ThinkPayload:
+        if not ITEM_RE.fullmatch(self.item):
+            raise ValueError(f"item {self.item!r} is not W-<repo>-<n>-<n>")
+        try:
+            schema = json.loads(self.schema_)
+        except json.JSONDecodeError as exc:
+            raise ValueError("schema is not JSON") from exc
+        if not isinstance(schema, dict):
+            raise ValueError("schema is not a JSON object")  # noqa: TRY004
+        return self
+
+
 Opener = Callable[[urllib.request.Request, float], Any]
 
 
@@ -209,7 +241,7 @@ def fetch_payload(
     url: str,
     *,
     item: str,
-    stage: Literal["implement", "verify"],
+    stage: Literal["implement", "verify", "think"],
     nonce: str,
     opener: Opener | None = None,
 ) -> dict[str, Any]:

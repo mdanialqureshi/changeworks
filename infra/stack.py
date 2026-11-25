@@ -16,6 +16,9 @@ What the stack holds and what it never holds:
 - every resource is destroyed with the stack (RemovalPolicy.DESTROY);
 - the only public endpoints are two Lambda function URLs, each capped by
   reserved concurrency (ingress 5, holdout-fetch 2);
+- only holdout-fetch can read `HOLDOUT#` rows: every other function is
+  denied reads of that prefix and table scans, so the holdout tests
+  reach a job only through a single-use nonce;
 - secrets are SSM SecureStrings the owner writes with a script; the stack
   only names them and grants read to the functions that need them;
 - the GitHub callback role trusts exact `sub` strings only (MJ-1), and may
@@ -86,7 +89,7 @@ ARCH = lambda_.Architecture.ARM_64
 
 #: Which functions may read which secret (§2.4 "Credentials").
 SECRET_READERS = {
-    "ingress": ("webhook-secret",),
+    "ingress": ("webhook-secret", "app-key"),  # reads sender permission
     "intake": ("app-key",),  # rules and the decision; the model is a run
     "spec": ("app-key",),  # checks and posts the draft a run returned
     "gate": ("app-key",),  # posts the ask, reads approvals
@@ -95,8 +98,12 @@ SECRET_READERS = {
     # store and review read and write the table only: no secret at all
     "publish": ("app-key",),
     "merge": ("app-key",),
+    "record": ("app-key",),  # mirrors the final labels
     "monitor": ("app-key",),
 }
+
+#: The partition prefix of holdout sets and verify nonces.
+HOLDOUT_PREFIX = "HOLDOUT#"
 
 #: Plain parameters the stack creates; the owner may change them.
 PARAMETERS = {
@@ -191,7 +198,9 @@ class Pipeline(Construct):
             )
         )
         # SendTaskSuccess/Failure take no resource scope (§2.1 invariant)
-        for role in ("ingress", "gate"):  # webhooks and gates resume
+        # webhooks and gates resume; dispatch answers its own token on
+        # the api route, when paused, and when a dispatch fails
+        for role in ("ingress", "gate", "dispatch"):
             fn[role].add_to_role_policy(
                 iam.PolicyStatement(
                     actions=[
@@ -234,10 +243,49 @@ class Pipeline(Construct):
             environment={"TABLE": state.table.table_name, "PARAMS": PREFIX},
         )
         if role == "holdout":
-            # holdout read only: the one function that sees HOLDOUT#
+            # holdout-fetch reads the table and may write only HOLDOUT#
+            # rows: it consumes a nonce with a conditional put
             state.table.grant_read_data(function)
+            function.add_to_role_policy(
+                iam.PolicyStatement(
+                    actions=["dynamodb:PutItem"],
+                    resources=[state.table.table_arn],
+                    conditions={
+                        "ForAllValues:StringLike": {
+                            "dynamodb:LeadingKeys": [f"{HOLDOUT_PREFIX}*"]
+                        }
+                    },
+                )
+            )
         else:
             state.table.grant_read_write_data(function)
+            # only holdout-fetch ever reads the holdout tests: every other
+            # function is denied reads of HOLDOUT# rows, and scans (a scan
+            # has no key to condition on). dispatch may still write its
+            # nonce there.
+            function.add_to_role_policy(
+                iam.PolicyStatement(
+                    effect=iam.Effect.DENY,
+                    actions=[
+                        "dynamodb:GetItem",
+                        "dynamodb:BatchGetItem",
+                        "dynamodb:Query",
+                    ],
+                    resources=[state.table.table_arn],
+                    conditions={
+                        "ForAnyValue:StringLike": {
+                            "dynamodb:LeadingKeys": [f"{HOLDOUT_PREFIX}*"]
+                        }
+                    },
+                )
+            )
+            function.add_to_role_policy(
+                iam.PolicyStatement(
+                    effect=iam.Effect.DENY,
+                    actions=["dynamodb:Scan"],
+                    resources=[state.table.table_arn],
+                )
+            )
         for name in ("pause", "caps", "approvers", "models"):
             state.params[name].grant_read(function)
         stack = Stack.of(self)

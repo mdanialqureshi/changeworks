@@ -239,7 +239,13 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
             timeout=GATE_TIMEOUT,
         ),
         "Gate1Said": _choice(
-            out, {"approved": "Implement", "redraft": "CountDraft"}, "Refused"
+            out,
+            {
+                "approved": "Implement",
+                "redraft": "CountDraft",
+                "paused": "Paused",
+            },
+            "Refused",
         ),
         # an issue edit or a re-draft asks the model again, a bounded
         # number of times (each draft is a model call)
@@ -307,11 +313,27 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
         # §2.2 step 7: offline verify with holdouts
         # (the verify run also runs the tool-less review job, §2.1)
         **_run("Verify", "verify", arns, after="Verified"),
-        "Verified": _choice(out, {"pass": "Review"}, "AnotherRound"),
+        # a rework costs a round; a protected or unsafe path in the diff
+        # is refused outright (§3: high risk, also judged from the diff)
+        "Verified": _choice(
+            out,
+            {
+                "pass": "Review",
+                "refused": "HighRisk",
+                "paused": "Paused",
+            },
+            "AnotherRound",
+        ),
         # §2.2 step 8: decide on the review the verify run returned
         "Review": _task("review", arns, _keys("review"), "Reviewed"),
         "Reviewed": _choice(
-            out, {"pass": "Publish", "blocking": "AnotherRound"}, "NeedsHuman"
+            out,
+            {
+                "pass": "Publish",
+                "blocking": "AnotherRound",
+                "paused": "Paused",
+            },
+            "NeedsHuman",
         ),
         "AnotherRound": {
             "Type": "Choice",
@@ -335,11 +357,15 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
         "CiRounds": _stop("ci_rounds"),
         # §2.2 step 9: push, tree check, draft PR, then repo CI
         "Publish": _task("publish", arns, _keys("publish"), "Published"),
-        "Published": _choice(out, {"ok": "CiWait"}, "NeedsHuman"),
+        "Published": _choice(
+            out, {"ok": "CiWait", "paused": "Paused"}, "NeedsHuman"
+        ),
         "CiWait": _task(
             "gate", arns, _keys("ci"), "CiSaid", wait=True, timeout=CI_TIMEOUT
         ),
-        "CiSaid": _choice(out, {"green": "AutoOrGate"}, "AnotherRound"),
+        "CiSaid": _choice(
+            out, {"green": "AutoOrGate", "paused": "Paused"}, "AnotherRound"
+        ),
         # §2.2 step 10: auto-merge only for earned docs; else Gate 2
         "AutoOrGate": _task("merge", arns, _keys("route"), "Routed"),
         # route re-checks the tree and heads before asking anyone:
@@ -351,6 +377,7 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
                 "gate2": "Gate2",
                 "base_moved": "ReverifyRound",
                 "needs_human": "NeedsHuman",
+                "paused": "Paused",
             },
             "NeedsHuman",
         ),
@@ -363,14 +390,26 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
             timeout=GATE_TIMEOUT,
         ),
         "Gate2Said": _choice(
-            out, {"approved": "Merge", "new_push": "Verify"}, "Refused2"
+            out,
+            # a new push voids the approval: verify the new head, as a
+            # round, so pushes can't loop forever
+            {
+                "approved": "Merge",
+                "new_push": "ReverifyRound",
+                "paused": "Paused",
+            },
+            "Refused2",
         ),
         "Refused2": _stop("refused_at_gate2"),
         # §2.2 step 11: merge the verified head, or verify again
         "Merge": _task("merge", arns, _keys("merge"), "Merged"),
         "Merged": _choice(
             out,
-            {"merged": "Done", "base_moved": "ReverifyRound"},
+            {
+                "merged": "Done",
+                "base_moved": "ReverifyRound",
+                "paused": "Paused",
+            },
             "NeedsHuman",
         ),
         # BL-4: a base that moved after verify means verify again, as a
@@ -391,6 +430,7 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
             "Parameters": _carry(round="States.MathAdd($.round, 1)"),
             "Next": "Verify",
         },
+        "HighRisk": _stop("R-HIGH-RISK"),
         "Done": _stop("merged"),
         "NeedsHuman": _stop("needs_human"),
         "Paused": _stop("paused"),

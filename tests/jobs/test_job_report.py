@@ -13,6 +13,7 @@ from jobhelpers import ITEM, SPEC, spec_fields
 from changeworks.jobs.report import (
     OUTPUT_MAX_BYTES,
     PATCH_MAX_BYTES,
+    ImplementCallback,
     main,
     report,
 )
@@ -210,9 +211,9 @@ def test_spec_hash_mismatch(tmp_path: Path) -> None:
     assert only_call(client)[1]["error"].endswith("spec_mismatch")
 
 
-def test_implement_job_failure_carries_claude_metadata(
-    tmp_path: Path,
-) -> None:
+def test_a_plan_limit_is_a_result_not_a_failure(tmp_path: Path) -> None:
+    # MJ-6: a throttled run reports success with the stop and no patch,
+    # so the state machine waits for the reset and reruns from base
     throttled = {
         "type": "result",
         "subtype": "error_during_execution",
@@ -224,11 +225,33 @@ def test_implement_job_failure_carries_claude_metadata(
     client = FakeClient()
     report(root, env(IMPLEMENT_RESULT="failure"), client)
     kind, call = only_call(client)
+    assert kind == "success"
+    output = json.loads(call["output"])
+    assert output["provider_stop"] == "throttled"
+    assert "patch" not in output["record"]  # a partial patch is discarded
+    assert output["record"]["claude"]["api_error_status"] == 429
+    ImplementCallback.model_validate(output)
+
+
+def test_implement_job_failure_carries_claude_metadata(
+    tmp_path: Path,
+) -> None:
+    crashed = {
+        "type": "result",
+        "subtype": "error_during_execution",
+        "is_error": True,
+        "api_error_status": 500,
+        "result": "API Error: 500 internal server error",
+    }
+    root = implement_dir(tmp_path, claude=crashed)
+    client = FakeClient()
+    report(root, env(IMPLEMENT_RESULT="failure"), client)
+    kind, call = only_call(client)
     assert kind == "failure"
     assert call["error"] == "changeworks.implement.implement_failure"
     cause = json.loads(call["cause"])
-    assert cause["claude"]["api_error_status"] == 429
-    assert "429" in cause["claude"]["error_result"]
+    assert cause["claude"]["api_error_status"] == 500
+    assert "500" in cause["claude"]["error_result"]
     assert "diff --git" not in call["cause"]
 
 

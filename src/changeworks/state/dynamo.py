@@ -151,6 +151,23 @@ class DynamoTable:
                 index,
             ) from exc
 
+    def query(self, pk: str) -> list[Item]:
+        """Every item in one partition, consistently read."""
+        request: dict[str, Any] = {
+            "TableName": self.name,
+            "KeyConditionExpression": "pk = :pk",
+            "ExpressionAttributeValues": {":pk": {"S": pk}},
+            "ConsistentRead": True,
+        }
+        items: list[Item] = []
+        while True:
+            response = self._client.query(**request)
+            items.extend(deserialize(raw) for raw in response.get("Items", []))
+            last = response.get("LastEvaluatedKey")
+            if not last:
+                return items
+            request["ExclusiveStartKey"] = last
+
     def scan(self) -> list[Item]:
         """Every item (tests and exports only; stages never scan)."""
         return list(self._scan())

@@ -185,6 +185,7 @@ def test_merge_only_after_the_tree_check_and_a_gate_or_earned_route():
         "gate2": "Gate2",
         "base_moved": "ReverifyRound",
         "needs_human": "NeedsHuman",
+        "paused": "Paused",
     }
     # an unknown outcome never merges and never asks: a person looks
     assert S["Routed"]["Default"] == "NeedsHuman"
@@ -204,3 +205,37 @@ def test_needs_info_asks_once_then_refuses_as_ambiguous():
     assert S["AskedBefore"]["Choices"][0]["Next"] == "Ambiguous"
     assert S["Ambiguous"]["Result"] == "R-AMBIGUOUS"
     assert S["WaitInfo"]["Next"] == "Intake"
+
+
+def test_every_stage_answer_can_pause():
+    # a stage or gate that answers `paused` stops the item as paused,
+    # never as needs_human, refused or another round
+    for name in (
+        "Triaged",
+        "Reserved",
+        "Specced",
+        "Gate1Said",
+        "Implemented",
+        "Verified",
+        "Reviewed",
+        "Published",
+        "CiSaid",
+        "Routed",
+        "Gate2Said",
+        "Merged",
+    ):
+        nexts = {c["StringEquals"]: c["Next"] for c in S[name]["Choices"]}
+        assert nexts.get("paused") == "Paused", name
+
+
+def test_a_new_push_at_gate_two_costs_a_round():
+    gate2 = {c["StringEquals"]: c["Next"] for c in S["Gate2Said"]["Choices"]}
+    assert gate2["new_push"] == "ReverifyRound"
+    assert S["CountReverify"]["Next"] == "Verify"
+
+
+def test_a_refused_diff_stops_high_risk_without_another_round():
+    verified = {c["StringEquals"]: c["Next"] for c in S["Verified"]["Choices"]}
+    assert verified["refused"] == "HighRisk"
+    assert S["HighRisk"]["Result"] == "R-HIGH-RISK"
+    assert S["Verified"]["Default"] == "AnotherRound"

@@ -8,15 +8,16 @@ them, and calls ``SendTaskSuccess`` (a typed result) or
 
 ``python -m changeworks.jobs.report --dir DIR`` reads:
 
-* env ``TASK_TOKEN``, ``STAGE`` (``implement`` | ``verify``), ``ITEM``,
-  ``RUN_ID``, ``RUN_ATTEMPT``, and the upstream job results
-  ``PREPARE_RESULT``, ``IMPLEMENT_RESULT``, ``VERIFY_RESULT``,
-  ``REVIEW_RESULT`` (``success``, ``failure``, ``cancelled``,
-  ``skipped``);
+* env ``TASK_TOKEN``, ``STAGE`` (``implement`` | ``verify`` |
+  ``think``), ``ITEM``, ``RUN_ID``, ``RUN_ATTEMPT``, and the upstream
+  job results ``PREPARE_RESULT``, ``IMPLEMENT_RESULT``,
+  ``VERIFY_RESULT``, ``REVIEW_RESULT``, ``THINK_RESULT`` (``success``,
+  ``failure``, ``cancelled``, ``skipped``);
 * ``DIR/cw-report-<name>/`` for each downloaded artifact: ``inputs``
   (``spec.md``, ``spec.sha256``, ``readiness.json``), ``implement``
   (``changes.patch``, ``claude.json``), ``verify`` (``evidence.json``,
-  ``spec.md``, ``spec.sha256``) and ``review`` (``review.json``).
+  ``spec.md``, ``spec.sha256``), ``review`` (``review.json``) and
+  ``think`` (``think.json``).
 
 The ``SendTaskSuccess`` output carries small keys at the top (schema,
 stage, item, run, spec hash, base SHA, tree) for the state machine, and
@@ -36,7 +37,14 @@ Rules decided where the design is silent:
   compares it with Gate 1's (§2.2 step 5).
 * A stage that produced a typed result reports success even when the
   result is "verify failed" or "refused": the state machine decides the
-  next step. Only a missing or invalid result is a task failure. Error
+  next step. Only a missing or invalid result is a task failure.
+* **A provider stop is a result, not a failure** (§2.2 step 6, MJ-6).
+  When the implement job failed because Claude Code hit a plan limit, a
+  rate limit or a spend limit (``throttled``, ``budget_exceeded``,
+  ``monthly_budget`` by :func:`~changeworks.errors.map_provider_error`),
+  report sends success with ``provider_stop`` and no patch: any partial
+  patch is discarded, and the state machine waits for the reset and
+  reruns from base, or stops the item with that reason. Error
   codes are ``changeworks.<stage>.<reason>``; the cause is a short JSON
   object without the token, patch or holdout text.
 * From the Claude Code JSON result only metadata is kept (subtype,
@@ -45,6 +53,14 @@ Rules decided where the design is silent:
   step 6); never ``total_cost_usd`` (§2.5).
 * The task token is read from the environment, never printed, and never
   put in an output or error.
+* A think run (a model stage: triage or the spec draft) returns only the
+  model's structured output, re-serialised as compact JSON (``raw``, at
+  most 64,000 bytes) and Claude Code's metadata. It carries no spec
+  hash: the stage that asked checks the raw output itself.
+* The ``*Callback`` models below are the typed outputs, one per stage
+  (implement, verify, think). The ``store`` Lambda validates every
+  callback against its stage's model before writing anything (§2.1
+  MN-1), so a field this module adds must be added there too.
 """
 
 from __future__ import annotations
@@ -56,9 +72,12 @@ import os
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
-from changeworks.jobs import JobError, require_env
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from changeworks.errors import map_provider_error
+from changeworks.jobs import ITEM_RE, SHA_RE, JobError, require_env
 from changeworks.untrusted import spec_hash
 
 PATCH_MAX_BYTES = 200_000
@@ -78,6 +97,8 @@ CLAUDE_KEYS = (
     "api_error_status",
 )
 SCHEMA = "changeworks.report/1"
+THINK_MAX_BYTES = 64_000
+STAGES = ("implement", "verify", "think")
 
 
 class StepFunctions(Protocol):
@@ -173,9 +194,37 @@ def _base_keys(stage: str, env: Mapping[str, str]) -> dict[str, Any]:
     }
 
 
+#: Provider errors that end the run as a result (MJ-6), not a failure.
+PROVIDER_STOPS = ("throttled", "budget_exceeded", "monthly_budget")
+
+
+def provider_stop(claude: Mapping[str, Any] | None) -> str | None:
+    """The provider stop Claude Code's error result names, if any."""
+    if not claude or not claude.get("is_error"):
+        return None
+    status = claude.get("api_error_status")
+    stop = map_provider_error(
+        status if isinstance(status, int) else 0,
+        str(claude.get("error_result") or ""),
+    )
+    return stop if stop in PROVIDER_STOPS else None
+
+
 def build_implement(root: Path, env: Mapping[str, str]) -> dict[str, Any]:
     """The implement run's output, or StageFailed."""
     claude = claude_summary(root / "cw-report-implement" / "claude.json")
+    stop = None
+    if env.get("PREPARE_RESULT") == "success":
+        stop = provider_stop(claude)
+    if stop is not None:
+        output = _base_keys("implement", env)
+        output.update(
+            spec_sha256=check_spec(root / "cw-report-inputs"),
+            base_sha=env.get("BASE_SHA", ""),
+            provider_stop=stop,
+            record={"claude": claude},
+        )
+        return output
     for job in ("PREPARE_RESULT", "IMPLEMENT_RESULT"):
         result = env.get(job, "")
         if result != "success":
@@ -242,6 +291,151 @@ def build_verify(root: Path, env: Mapping[str, str]) -> dict[str, Any]:
     return output
 
 
+def build_think(root: Path, env: Mapping[str, str]) -> dict[str, Any]:
+    """A think run's output (the raw structured output), or StageFailed."""
+    claude = claude_summary(root / "cw-report-think" / "think.json")
+    result = env.get("THINK_RESULT", "")
+    if result != "success":
+        raise StageFailed(
+            f"think_{result or 'unknown'}",
+            f"the think job ended {result or 'without a result'}",
+            claude,
+        )
+    if not claude or "structured_output" not in claude:
+        raise StageFailed(
+            "think_no_output", "the think run gave no structured output"
+        )
+    meta = {k: v for k, v in claude.items() if k != "structured_output"}
+    raw = json.dumps(
+        claude["structured_output"], separators=(",", ":"), sort_keys=True
+    )
+    if len(raw.encode("utf-8")) > THINK_MAX_BYTES:
+        raise StageFailed(
+            "think_too_large",
+            f"the structured output is over {THINK_MAX_BYTES} bytes",
+            meta,
+        )
+    output = _base_keys("think", env)
+    output["record"] = {"raw": raw, "claude": meta}
+    return output
+
+
+# --- the typed outputs (what the store Lambda accepts) ------------------------
+
+
+class _Out(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class _Callback(_Out):
+    schema_: Literal["changeworks.report/1"] = Field(alias="schema")
+    item: str
+    run_id: str = Field(default="", max_length=40)
+    run_attempt: str = Field(default="", max_length=10)
+
+    @model_validator(mode="after")
+    def _item(self) -> _Callback:
+        if not ITEM_RE.fullmatch(self.item):
+            raise ValueError("item is not W-<repo>-<n>-<n>")
+        return self
+
+
+_HEX64 = r"^[0-9a-f]{64}$"
+
+
+class ImplementRecord(_Out):
+    # no patch only with a provider stop (see ImplementCallback)
+    patch: str | None = Field(default=None, min_length=1)
+    patch_bytes: int | None = Field(default=None, ge=1, le=PATCH_MAX_BYTES)
+    patch_sha256: str | None = Field(default=None, pattern=_HEX64)
+    claude: dict[str, Any] | None = None
+    readiness: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def _patch(self) -> ImplementRecord:
+        if self.patch is None:
+            if self.patch_bytes is not None or self.patch_sha256 is not None:
+                raise ValueError("patch_bytes or patch_sha256 without a patch")
+            return self
+        data = self.patch.encode("utf-8")
+        if len(data) != self.patch_bytes or len(data) > PATCH_MAX_BYTES:
+            raise ValueError("patch_bytes does not match the patch")
+        if hashlib.sha256(data).hexdigest() != self.patch_sha256:
+            raise ValueError("patch_sha256 does not match the patch")
+        return self
+
+
+class ImplementCallback(_Callback):
+    """What an implement run's ``report`` sends (:func:`build_implement`)."""
+
+    stage: Literal["implement"]
+    spec_sha256: str = Field(pattern=_HEX64)
+    base_sha: str
+    provider_stop: (
+        Literal["throttled", "budget_exceeded", "monthly_budget"] | None
+    ) = None
+    record: ImplementRecord
+
+    @model_validator(mode="after")
+    def _base(self) -> ImplementCallback:
+        if not SHA_RE.fullmatch(self.base_sha):
+            raise ValueError("base_sha is not a 40-hex commit")
+        if (self.record.patch is None) != (self.provider_stop is not None):
+            raise ValueError("a patch, or a provider stop: exactly one")
+        return self
+
+
+class VerifyRecord(_Out):
+    evidence: dict[str, Any]
+    review: dict[str, Any] | None = None
+
+
+class VerifyCallback(_Callback):
+    """What a verify run's ``report`` sends (:func:`build_verify`)."""
+
+    stage: Literal["verify"]
+    spec_sha256: str = Field(pattern=_HEX64)
+    base_sha: str = ""
+    tree: str | None = None
+    decision: Literal["pass", "fail", "refused"]
+    record: VerifyRecord
+
+    @model_validator(mode="after")
+    def _shas(self) -> VerifyCallback:
+        if self.decision == "pass":
+            if not SHA_RE.fullmatch(self.base_sha):
+                raise ValueError("a pass needs a 40-hex base_sha")
+            if self.tree is None or not SHA_RE.fullmatch(self.tree):
+                raise ValueError("a pass needs a 40-hex tree")
+        return self
+
+
+class ThinkRecord(_Out):
+    raw: str = Field(min_length=1)
+    claude: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def _size(self) -> ThinkRecord:
+        if len(self.raw.encode("utf-8")) > THINK_MAX_BYTES:
+            raise ValueError(f"raw output is over {THINK_MAX_BYTES} bytes")
+        return self
+
+
+class ThinkCallback(_Callback):
+    """What a think run sends (:func:`build_think`, or dispatch's API
+    call on the api route)."""
+
+    stage: Literal["think"]
+    record: ThinkRecord
+
+
+CALLBACKS: dict[str, type[_Callback]] = {
+    "implement": ImplementCallback,
+    "verify": VerifyCallback,
+    "think": ThinkCallback,
+}
+
+
 def encode(output: Mapping[str, Any]) -> str:
     """Compact JSON within SendTaskSuccess's size limit."""
     text = json.dumps(output, separators=(",", ":"), sort_keys=True)
@@ -278,11 +472,15 @@ def report(
     """
     token = require_env(env, "TASK_TOKEN")
     stage = require_env(env, "STAGE")
-    if stage not in ("implement", "verify"):
+    if stage not in STAGES:
         raise JobError("bad-stage", f"unknown stage {stage!r}")
+    builders = {
+        "implement": build_implement,
+        "verify": build_verify,
+        "think": build_think,
+    }
     try:
-        build = build_implement if stage == "implement" else build_verify
-        output = encode(build(root, env))
+        output = encode(builders[stage](root, env))
     except JobError as failure:
         error, cause = failure_fields(stage, failure)
         client.send_task_failure(taskToken=token, error=error, cause=cause)

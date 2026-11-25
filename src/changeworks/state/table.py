@@ -112,6 +112,14 @@ class Table:
             raise ConditionFailed(f"item {key} already exists")
         self._items[key] = copy.deepcopy(item)
 
+    def query(self, pk: str) -> list[Item]:
+        """Every item in one partition, in sort-key order."""
+        return [
+            copy.deepcopy(item)
+            for (p, _), item in sorted(self._items.items())
+            if p == pk
+        ]
+
     def transact(self, writes: Sequence[Decrement]) -> None:
         if not 1 <= len(writes) <= MAX_TRANSACT_ITEMS:
             raise ValueError(

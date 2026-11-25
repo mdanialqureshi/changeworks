@@ -278,7 +278,8 @@ def test_merge_results_match_the_state_machine() -> None:
 
     states = definition({role: "arn" for role in ROLES})["States"]
     merged = {c["StringEquals"] for c in states["Merged"]["Choices"]}
-    assert merged == {"merged", "base_moved"}
+    # every merge outcome, plus `paused` from the kill switch
+    assert merged == {"merged", "base_moved", "paused"}
     routed = {c["StringEquals"] for c in states["Routed"]["Choices"]}
     assert "auto" in routed
     assert BASE != NEW_BASE

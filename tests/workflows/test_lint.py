@@ -74,11 +74,22 @@ def test_template_shape() -> None:
         "task_token",
         "nonce",
     ]
+    stage = on["workflow_dispatch"]["inputs"]["stage"]
+    assert stage["options"] == ["implement", "verify", "think"]
     assert doc["permissions"] == {}
     assert doc["concurrency"]["cancel-in-progress"] is False
     jobs = doc["jobs"]
-    assert list(jobs) == ["prepare", "implement", "verify", "review", "report"]
+    assert list(jobs) == [
+        "prepare",
+        "implement",
+        "verify",
+        "review",
+        "think",
+        "report",
+    ]
     assert jobs["implement"]["permissions"] == {}
+    assert jobs["think"]["permissions"] == {}
+    assert "think" in jobs["report"]["needs"]
     assert jobs["implement"]["timeout-minutes"] == 35
     assert jobs["review"]["permissions"] == {}
     assert jobs["report"]["permissions"] == {
@@ -100,7 +111,7 @@ def test_template_token_only_on_the_claude_steps() -> None:
                 holders.append(name)
                 assert env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "1"
                 assert claude_invocations(step["run"])
-    assert holders == ["implement", "review"]
+    assert holders == ["implement", "review", "think"]
 
 
 def test_uv_sync_runs_before_the_claude_step() -> None:
@@ -109,6 +120,28 @@ def test_uv_sync_runs_before_the_claude_step() -> None:
     sync = next(i for i, r in enumerate(runs) if "uv sync --frozen" in r)
     claude = next(i for i, r in enumerate(runs) if claude_invocations(r))
     assert sync < claude
+
+
+def test_think_job_is_toolless_and_checkout_free() -> None:
+    doc = yaml.safe_load((TEMPLATES / "changeworks.yml").read_text())
+    think = doc["jobs"]["think"]
+    assert think["if"] == "inputs.stage == 'think'"
+    uses = [s.get("uses", "") for s in think["steps"]]
+    assert not any(u.startswith("actions/checkout") for u in uses)
+    calls = [
+        argv
+        for step in think["steps"]
+        for argv in claude_invocations(step.get("run", ""))
+    ]
+    assert len(calls) == 1
+    argv = calls[0]
+    for flag in ("--tools", "--allowedTools"):
+        assert argv[argv.index(flag) + 1] == ""
+    assert "--json-schema" in argv
+    settings = json.loads(think["env"]["CLAUDE_SETTINGS"])
+    assert settings["sandbox"]["network"]["allowedDomains"] == []
+    report = doc["jobs"]["report"]["steps"][-1]["env"]
+    assert report["THINK_RESULT"] == "${{ needs.think.result }}"
 
 
 def test_template_settings_file() -> None:
@@ -175,6 +208,7 @@ def test_every_rule_has_a_fixture() -> None:
         "implement-timeout",
         "secrets-in-verify",
         "expression-in-run",
+        "think-lockdown",
     }
 
 
@@ -361,6 +395,72 @@ def test_repeated_character_sha_is_a_placeholder() -> None:
         "actions/checkout@" + "f" * 40,
     )
     assert [f.rule for f in found] == ["placeholder-sha"]
+
+
+THINK = (FIXTURES / "think-lockdown.yml").read_text()
+THINK_OK = THINK.replace('--allowedTools "Read" \\', '--allowedTools "" \\')
+
+
+def think_variant(old: str, new: str) -> list[str]:
+    assert THINK_OK.count(old) == 1, old
+    found = lint(THINK_OK.replace(old, new), repo_root=FIXTURES)
+    return sorted(f.rule for f in found)
+
+
+def test_a_toolless_think_job_passes() -> None:
+    assert lint(THINK_OK, repo_root=FIXTURES) == []
+    without = THINK_OK.replace('            --allowedTools "" \\\n', "")
+    assert without != THINK_OK
+    assert lint(without, repo_root=FIXTURES) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "expected"),
+    [
+        (
+            '--tools "" \\',
+            '--tools "Read" \\',
+            None,
+        ),
+        (
+            '--allowedTools "" \\',
+            '--allowedTools "" "Bash(ls *)" \\',
+            None,
+        ),
+        (
+            "    permissions: {}\n    steps:\n      - name: Think",
+            (
+                "    permissions:\n      id-token: write\n    steps:\n"
+                "      - name: Think"
+            ),
+            ["id-token-outside-report", "think-lockdown"],
+        ),
+        (
+            "    permissions: {}\n    steps:\n      - name: Think",
+            (
+                "    permissions:\n      contents: read\n    steps:\n"
+                "      - name: Think"
+            ),
+            None,
+        ),
+        (
+            "    steps:\n      - name: Think",
+            (
+                "    steps:\n"
+                "      - uses: actions/checkout@"
+                "3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n"
+                "        with:\n"
+                "          persist-credentials: false\n"
+                "      - name: Think"
+            ),
+            None,
+        ),
+    ],
+)
+def test_think_lockdown_variants(
+    old: str, new: str, expected: list[str] | None
+) -> None:
+    assert think_variant(old, new) == (expected or ["think-lockdown"])
 
 
 def test_list_and_string_triggers() -> None:

@@ -2,9 +2,11 @@
 # Install as .github/workflows/changeworks.yml on the default branch; it
 # is a protected, code-owned path. templates/README.md says what to fill.
 #
-# Two runs, both dispatched by the factory (workflow_dispatch only):
+# Three runs, all dispatched by the factory (workflow_dispatch only):
 #   implement run: prepare -> implement -> report
 #   verify run:    verify -> review -> report
+#   think run:     think -> report   (a model stage: triage or the spec
+#                  draft; tool-less, checkout-free, prompt and schema in)
 # Only `report` may mint an OIDC token. Only the `claude` steps see the
 # plan token, and only through their own env. Lint before every change:
 #   python -m changeworks.workflow_lint .github/workflows/changeworks.yml
@@ -48,9 +50,9 @@ on:
   workflow_dispatch:
     inputs:
       stage:
-        description: implement or verify
+        description: implement, verify or think
         type: choice
-        options: [implement, verify]
+        options: [implement, verify, think]
         required: true
       item:
         description: work item, W-<repoId>-<issue>-<n>
@@ -426,9 +428,113 @@ jobs:
           if-no-files-found: warn
           retention-days: 1
 
-  # ----------------------------------------------------------- both runs
+  # -------------------------------------------------------------- think run
+  think:
+    if: inputs.stage == 'think'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # A model stage (triage, the spec draft): tool-less and checkout-free.
+    # A prompt (untrusted text fenced inside it) and a schema in, a typed
+    # record out. No GitHub token scopes, no id-token, no checkout.
+    permissions: {}
+    env:
+      CLAUDE_SETTINGS: '{"disableAllHooks": true, "sandbox": {"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false, "network": {"allowedDomains": []}}}'
+    steps:
+      - name: Refuse anything but the default branch
+        env:
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error::changeworks runs only from the default branch"
+            exit 1
+          fi
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+
+      - name: Install the factory's job code (pinned commit)
+        run: |
+          uv venv --quiet --python "$PYTHON_VERSION" "$RUNNER_TEMP/cw"
+          uv pip install --quiet --python "$RUNNER_TEMP/cw/bin/python" \
+            "$CHANGEWORKS_PACKAGE"
+
+      - name: Fetch the prompt and schema once (single-use nonce)
+        env:
+          FETCH_URL: ${{ vars.CHANGEWORKS_FETCH_URL }}
+          ITEM: ${{ inputs.item }}
+          NONCE: ${{ inputs.nonce }}
+        run: |
+          "$RUNNER_TEMP/cw/bin/python" -m changeworks.jobs.think fetch \
+            --out "$RUNNER_TEMP/think"
+
+      - name: Install the sandbox's dependencies and Claude Code (pinned)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap socat
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+            'profile bwrap /usr/bin/bwrap flags=(unconfined) {' \
+            '  userns,' '  include if exists <local/bwrap>' '}' \
+            | sudo tee /etc/apparmor.d/bwrap > /dev/null
+          sudo systemctl reload apparmor
+          npm install --global --no-fund --no-audit \
+            "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+
+      # As in implement: refuse to start unless the settings parse and hold
+      # the lock-down, before the token exists.
+      - name: Check the settings before the token exists
+        run: |
+          python3 - <<'PY'
+          import json, os
+          s = json.loads(os.environ["CLAUDE_SETTINGS"])
+          box = s.get("sandbox", {})
+          assert s.get("disableAllHooks") is True, "disableAllHooks"
+          assert box.get("enabled") is True, "sandbox.enabled"
+          assert box.get("failIfUnavailable") is True, "failIfUnavailable"
+          assert box.get("allowUnsandboxedCommands") is False, "unsandboxed"
+          assert box.get("network", {}).get("allowedDomains") == [], "domains"
+          print("settings: lock-down present")
+          PY
+
+      - name: Think (the only step with the plan token; no tools)
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+          DISABLE_AUTOUPDATER: "1"
+          MAX_TURNS: "4"
+        run: |
+          mkdir -p "$RUNNER_TEMP/think-out"
+          schema="$(cat "$RUNNER_TEMP/think/schema.json")"
+          claude -p \
+            --setting-sources user \
+            --strict-mcp-config \
+            --settings "$CLAUDE_SETTINGS" \
+            --permission-mode dontAsk \
+            --tools "" \
+            --allowedTools "" \
+            --disallowedTools "WebFetch" "WebSearch" "mcp__*" \
+            --json-schema "$schema" \
+            --max-turns "$MAX_TURNS" \
+            --model "$MODEL" \
+            --output-format json \
+            < "$RUNNER_TEMP/think/prompt.md" \
+            > "$RUNNER_TEMP/think-out/think.json"
+
+      - name: Upload the raw output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cw-report-think
+          path: ${{ runner.temp }}/think-out/
+          if-no-files-found: warn
+          retention-days: 1
+
+  # ----------------------------------------------------------- every run
   report:
-    needs: [prepare, implement, verify, review]
+    needs: [prepare, implement, verify, review, think]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -480,6 +586,7 @@ jobs:
           IMPLEMENT_RESULT: ${{ needs.implement.result }}
           VERIFY_RESULT: ${{ needs.verify.result }}
           REVIEW_RESULT: ${{ needs.review.result }}
+          THINK_RESULT: ${{ needs.think.result }}
         run: |
           "$RUNNER_TEMP/cw/bin/python" -m changeworks.jobs.report \
             --dir "$RUNNER_TEMP/report"

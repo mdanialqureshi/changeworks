@@ -288,3 +288,65 @@ def test_daily_escape_monitor(t):
     t.has_resource_properties(
         "AWS::Events::Rule", {"ScheduleExpression": "cron(17 6 * * ? *)"}
     )
+
+
+def statements_by_function(resources: dict) -> dict[str, list[dict]]:
+    """Each function's IAM statements, keyed by its role name suffix."""
+    role_of = {}
+    for fn in of_type(resources, "AWS::Lambda::Function").values():
+        name = fn["Properties"].get("FunctionName")
+        if isinstance(name, str) and name.startswith(FUNCTION_PREFIX):
+            role_of[fn["Properties"]["Role"]["Fn::GetAtt"][0]] = (
+                name.removeprefix(FUNCTION_PREFIX)
+            )
+    found: dict[str, list[dict]] = {name: [] for name in role_of.values()}
+    for policy in of_type(resources, "AWS::IAM::Policy").values():
+        for ref in policy["Properties"]["Roles"]:
+            role = role_of.get(ref.get("Ref"))
+            if role is not None:
+                found[role].extend(
+                    policy["Properties"]["PolicyDocument"]["Statement"]
+                )
+    return found
+
+
+def _actions(statement: dict) -> set[str]:
+    actions = statement["Action"]
+    return {actions} if isinstance(actions, str) else set(actions)
+
+
+def test_only_holdout_fetch_can_read_the_holdout_tests(resources):
+    by_fn = statements_by_function(resources)
+    assert "holdout" in by_fn and "dispatch" in by_fn
+    for name, statements in by_fn.items():
+        denies = [s for s in statements if s["Effect"] == "Deny"]
+        if name == "holdout":
+            assert not denies
+            (put,) = [
+                s for s in statements if _actions(s) == {"dynamodb:PutItem"}
+            ]
+            assert put["Condition"] == {
+                "ForAllValues:StringLike": {
+                    "dynamodb:LeadingKeys": ["HOLDOUT#*"]
+                }
+            }
+            continue
+        reads = [s for s in denies if "dynamodb:GetItem" in _actions(s)]
+        assert reads, name
+        assert reads[0]["Condition"] == {
+            "ForAnyValue:StringLike": {"dynamodb:LeadingKeys": ["HOLDOUT#*"]}
+        }
+        assert {"dynamodb:BatchGetItem", "dynamodb:Query"} <= _actions(
+            reads[0]
+        )
+        assert any(_actions(s) == {"dynamodb:Scan"} for s in denies), name
+
+
+def test_dispatch_can_answer_its_own_task_token(resources):
+    by_fn = statements_by_function(resources)
+    senders = {
+        name
+        for name, statements in by_fn.items()
+        if any("states:SendTaskSuccess" in _actions(s) for s in statements)
+    }
+    assert senders == {"ingress", "gate", "dispatch"}

@@ -107,7 +107,11 @@ def test_outcomes_match_the_state_machine_choice() -> None:
         "Reviewed"
     ]
     cases = {c["StringEquals"]: c["Next"] for c in reviewed["Choices"]}
-    assert cases == {"pass": "Publish", "blocking": "AnotherRound"}
+    assert cases == {
+        "pass": "Publish",
+        "blocking": "AnotherRound",
+        "paused": "Paused",  # the review Lambda checks the kill switch
+    }
     assert reviewed["Default"] == "NeedsHuman"
     for record, round_ in ((None, 0), (parse_review(raw()), 0)):
         name, _ = review_outcome(record, round_)
