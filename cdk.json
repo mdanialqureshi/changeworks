@@ -1,0 +1,7 @@
+{
+  "app": "uv run --offline python app.py",
+  "context": {
+    "oidc_subjects": [],
+    "@aws-cdk/aws-lambda:recognizeLayerVersion": true
+  }
+}

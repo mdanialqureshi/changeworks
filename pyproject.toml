@@ -5,6 +5,7 @@ description = "A small software factory that turns GitHub issues into reviewed, 
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+    "boto3==1.44.0",
     "pydantic>=2.14.4",
 ]
 
@@ -19,12 +20,21 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "moto[dynamodb,events,lambda,sns,ssm,stepfunctions]==5.2.5",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
+]
+infra = [
+    "aws-cdk-lib==2.276.0",
+    "constructs==10.8.1",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 
 [tool.ruff]
 line-length = 79
+
+[tool.uv]
+default-groups = ["dev", "infra"]

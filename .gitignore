@@ -18,3 +18,5 @@ state/
 
 # The record of every factory run (from Day 22). It outlives state/.
 history/
+node_modules/
+cdk.out/
