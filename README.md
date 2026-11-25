@@ -29,6 +29,7 @@ Its control plane is serverless and runs in your own AWS account. Its "hands" ar
 - [Limits](#limits)
 - [In the real world](#in-the-real-world)
 - [Glossary](#glossary)
+- [Licence](#licence)
 
 ---
 
@@ -466,3 +467,9 @@ Changeworks is small on purpose, so every part can be read and explained. The sa
 ## Built in the course
 
 Changeworks is the flagship project of **The AI Engineering Roadmap**. It is built milestone by milestone (M0a–M9) on top of the `helpdesk-factory` you finish in Month 4, and each milestone ends in a checkpoint on a deployed, verified increment. Git tags in this repo (`cw-m0a-port`, `cw-m0b-rules`, …) mark the reference state at each milestone, so you can compare your build with the reference at the same point.
+
+---
+
+## Licence
+
+[MIT](LICENSE). You can use, change and share this code, including in your own portfolio, as long as the licence notice stays with it. It comes with no warranty: you run it in your own accounts, at your own risk, behind the guardrails above.

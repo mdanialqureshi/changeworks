@@ -11,7 +11,7 @@ The owner decides when the repo is shared. It is not shared with the classroom u
 | `changeworks replay`, `cloud-check`, `status`, `cost`, `metrics`, `autonomy`, `history --remote`, `bench` | not built (only `doctor`, `pause`, `resume`, `destroy` exist) |
 | `scripts/app_manifest.py` (and `--rotate`, `subject.py`, `seed_bench.py`) | not built |
 | `SECURITY.md` (threat table mapped to OWASP's agentic top 10) | not written; read the current OWASP list first |
-| `LICENSE` | owner's choice of licence (needed before learners can reuse the code) |
+| `LICENSE` | done: MIT (owner's choice, 25 Nov 2026) |
 | Results table | pending the frozen bench (M7); fill it from the ledger, with route labels |
 | "Live test, pending" rows in the security table | pending build tests #1 and #2 (`notes/build-tests.md`) |
 | Milestone tags `cw-m0a-port`, `cw-m0b-rules`, … | two exist; tag every milestone (M0a–M9) so learners can compare |
