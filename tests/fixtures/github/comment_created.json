@@ -1,0 +1,17 @@
+{
+  "status": 201,
+  "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "x-github-request-id": "C0DE:1:2:3:4"
+  },
+  "body": {
+    "id": 77001,
+    "body": "spec",
+    "user": {
+      "login": "changeworks[bot]",
+      "id": 1016,
+      "type": "Bot"
+    },
+    "created_at": "2026-11-25T10:20:00Z"
+  }
+}

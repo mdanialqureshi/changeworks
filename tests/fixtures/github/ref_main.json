@@ -1,0 +1,14 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "x-github-request-id": "C0DE:1:2:3:4"
+  },
+  "body": {
+    "ref": "refs/heads/main",
+    "object": {
+      "sha": "4f2a6c1d9e8b7a6f5e4d3c2b1a09f8e7d6c5b4a3",
+      "type": "commit"
+    }
+  }
+}

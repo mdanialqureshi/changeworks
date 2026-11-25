@@ -1,0 +1,12 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "x-github-request-id": "C0DE:1:2:3:4"
+  },
+  "body": {
+    "sha": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+    "merged": true,
+    "message": "Pull Request successfully merged"
+  }
+}

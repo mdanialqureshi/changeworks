@@ -1,0 +1,9 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "x-github-request-id": "C0DE:1:2:3:4",
+    "link": "<https://evil.example/steal?page=2>; rel=\"next\""
+  },
+  "body": []
+}

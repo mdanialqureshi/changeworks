@@ -1,0 +1,11 @@
+{
+  "status": 201,
+  "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "x-github-request-id": "C0DE:1:2:3:4"
+  },
+  "body": {
+    "sha": "a0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9",
+    "url": "https://api.github.com/repos/acme/quillstack/git/blobs/a0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9"
+  }
+}

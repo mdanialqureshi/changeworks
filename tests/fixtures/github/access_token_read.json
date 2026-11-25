@@ -1,0 +1,18 @@
+{
+  "status": 201,
+  "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "x-github-request-id": "C0DE:1:2:3:4"
+  },
+  "body": {
+    "token": "ghs_access_token_read",
+    "expires_at": "2026-11-25T13:00:00Z",
+    "permissions": {
+      "contents": "read",
+      "issues": "read",
+      "pull_requests": "read",
+      "metadata": "read"
+    },
+    "repository_selection": "selected"
+  }
+}

@@ -1,0 +1,79 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "x-github-request-id": "C0DE:1:2:3:4"
+  },
+  "body": [
+    {
+      "number": 20,
+      "title": "Revert \"Fix invoice --total 0\"",
+      "body": "Reverts acme/quillstack#12\n\nBroke totals.",
+      "state": "closed",
+      "merged_at": "2026-11-26T09:00:00Z",
+      "merge_commit_sha": "0000000000000000000000000000000000000014",
+      "head": {
+        "ref": "revert-12-changeworks/issue-7-1"
+      },
+      "base": {
+        "ref": "main"
+      }
+    },
+    {
+      "number": 19,
+      "title": "Unmerged idea",
+      "body": "never merged",
+      "state": "closed",
+      "merged_at": null,
+      "merge_commit_sha": null,
+      "head": {
+        "ref": "idea"
+      },
+      "base": {
+        "ref": "main"
+      }
+    },
+    {
+      "number": 18,
+      "title": "Fix rounding",
+      "body": "regression-of: #12\n",
+      "state": "closed",
+      "merged_at": "2026-11-25T20:00:00Z",
+      "merge_commit_sha": "0000000000000000000000000000000000000012",
+      "head": {
+        "ref": "fix-rounding"
+      },
+      "base": {
+        "ref": "main"
+      }
+    },
+    {
+      "number": 12,
+      "title": "Fix invoice --total 0",
+      "body": "Closes #7",
+      "state": "closed",
+      "merged_at": "2026-11-25T12:30:00Z",
+      "merge_commit_sha": "000000000000000000000000000000000000000c",
+      "head": {
+        "ref": "changeworks/issue-7-1"
+      },
+      "base": {
+        "ref": "main"
+      }
+    },
+    {
+      "number": 15,
+      "title": "Revert \"other\"",
+      "body": "Reverts someone/else#3",
+      "state": "closed",
+      "merged_at": "2026-11-25T12:40:00Z",
+      "merge_commit_sha": "000000000000000000000000000000000000000f",
+      "head": {
+        "ref": "revert-x"
+      },
+      "base": {
+        "ref": "main"
+      }
+    }
+  ]
+}

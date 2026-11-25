@@ -203,7 +203,9 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
         ),
         "BudgetExceeded": _stop("budget_exceeded"),
         # §2.2 step 4: spec, then Gate 1
-        "Spec": _task("spec", arns, _keys("spec"), "Gate1"),
+        "Spec": _task("spec", arns, _keys("spec"), "Specced"),
+        # the kill switch is checked before the spec's model call
+        "Specced": _choice(out, {"ok": "Gate1", "paused": "Paused"}, "Failed"),
         "Gate1": _task(
             "gate",
             arns,
@@ -318,7 +320,18 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
         "CiSaid": _choice(out, {"green": "AutoOrGate"}, "AnotherRound"),
         # §2.2 step 10: auto-merge only for earned docs; else Gate 2
         "AutoOrGate": _task("merge", arns, _keys("route"), "Routed"),
-        "Routed": _choice(out, {"auto": "Merge"}, "Gate2"),
+        # route re-checks the tree and heads before asking anyone:
+        # a moved base verifies again; a mismatch goes to a person
+        "Routed": _choice(
+            out,
+            {
+                "auto": "Merge",
+                "gate2": "Gate2",
+                "base_moved": "ReverifyRound",
+                "needs_human": "NeedsHuman",
+            },
+            "NeedsHuman",
+        ),
         "Gate2": _task(
             "gate",
             arns,

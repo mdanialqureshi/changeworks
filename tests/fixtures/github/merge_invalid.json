@@ -1,0 +1,17 @@
+{
+  "status": 422,
+  "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "x-github-request-id": "C0DE:1:2:3:4"
+  },
+  "body": {
+    "message": "Validation Failed",
+    "errors": [
+      {
+        "resource": "PullRequest",
+        "code": "custom",
+        "message": "sha is not a valid commit"
+      }
+    ]
+  }
+}

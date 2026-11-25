@@ -1,0 +1,16 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "x-github-request-id": "C0DE:1:2:3:4"
+  },
+  "body": {
+    "type": "file",
+    "encoding": "base64",
+    "size": 42,
+    "name": "usage.md",
+    "path": "docs/usage.md",
+    "sha": "3b18e51",
+    "content": "IyBVc2FnZQpSdW4gYHF1aWxsIGludm9pY2VgLgpUaGF0IGlzIGFsbC4K\n"
+  }
+}

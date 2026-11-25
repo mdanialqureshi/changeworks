@@ -1,0 +1,21 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "x-github-request-id": "C0DE:1:2:3:4"
+  },
+  "body": [
+    {
+      "id": 1,
+      "name": "factory:candidate"
+    },
+    {
+      "id": 2,
+      "name": "factory:triaged"
+    },
+    {
+      "id": 3,
+      "name": "type:bug"
+    }
+  ]
+}

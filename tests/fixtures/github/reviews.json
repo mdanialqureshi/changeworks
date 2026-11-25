@@ -1,0 +1,42 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "x-github-request-id": "C0DE:1:2:3:4"
+  },
+  "body": [
+    {
+      "id": 1,
+      "user": {
+        "login": "maintainer",
+        "id": 1010,
+        "type": "User"
+      },
+      "state": "CHANGES_REQUESTED",
+      "commit_id": "deadbeef00000000000000000000000000000001",
+      "submitted_at": "2026-11-25T11:00:00Z"
+    },
+    {
+      "id": 2,
+      "user": {
+        "login": "maintainer",
+        "id": 1010,
+        "type": "User"
+      },
+      "state": "APPROVED",
+      "commit_id": "c0ffee1234567890abcdef1234567890abcdef12",
+      "submitted_at": "2026-11-25T12:00:00Z"
+    },
+    {
+      "id": 3,
+      "user": {
+        "login": "drive-by",
+        "id": 1008,
+        "type": "User"
+      },
+      "state": "COMMENTED",
+      "commit_id": "c0ffee1234567890abcdef1234567890abcdef12",
+      "submitted_at": null
+    }
+  ]
+}

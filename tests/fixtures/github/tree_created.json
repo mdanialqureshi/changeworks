@@ -1,0 +1,12 @@
+{
+  "status": 201,
+  "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "x-github-request-id": "C0DE:1:2:3:4"
+  },
+  "body": {
+    "sha": "7b3c9e1f2a4d6b8c0e2f4a6b8d0c2e4f6a8b0d2e",
+    "truncated": false,
+    "tree": []
+  }
+}

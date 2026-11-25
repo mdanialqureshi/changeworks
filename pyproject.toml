@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
     "boto3==1.44.0",
+    "cryptography>=48.0.0",
     "pydantic>=2.14.4",
 ]
 
@@ -20,7 +21,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
-    "moto[dynamodb,events,lambda,sns,ssm,stepfunctions]==5.2.5",
+    "moto[dynamodb,events,sns,ssm,stepfunctions]==5.2.5",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
 ]

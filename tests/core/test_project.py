@@ -17,7 +17,9 @@ from changeworks.core.harness.goal import load_goal
 from changeworks.core.harness.judge import load_rubric
 from changeworks.core.harness.skills import discover_skills
 
-ROOT = Path(__file__).resolve().parent / "factory_v1"  # the Month 4 project files at factory-v1
+ROOT = (
+    Path(__file__).resolve().parent / "factory_v1"
+)  # the Month 4 project files at factory-v1
 SECTIONS = ("permissions", "context", "hooks", "budget", "judge", "skills")
 
 

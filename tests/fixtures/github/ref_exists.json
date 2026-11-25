@@ -1,0 +1,11 @@
+{
+  "status": 422,
+  "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "x-github-request-id": "C0DE:1:2:3:4"
+  },
+  "body": {
+    "message": "Reference already exists",
+    "documentation_url": "https://docs.github.com/rest/git/refs#create-a-reference"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "x-github-request-id": "C0DE:1:2:3:4"
+  },
+  "body": {
+    "type": "file",
+    "encoding": "none",
+    "size": 2000000,
+    "name": "big.md",
+    "path": "big.md",
+    "content": ""
+  }
+}

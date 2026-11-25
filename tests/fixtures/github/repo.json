@@ -1,0 +1,13 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "x-github-request-id": "C0DE:1:2:3:4"
+  },
+  "body": {
+    "id": 501,
+    "full_name": "acme/quillstack",
+    "default_branch": "main",
+    "private": false
+  }
+}

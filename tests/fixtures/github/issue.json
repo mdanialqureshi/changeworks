@@ -1,0 +1,33 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "x-github-request-id": "C0DE:1:2:3:4"
+  },
+  "body": {
+    "url": "https://api.github.com/repos/acme/quillstack/issues/7",
+    "id": 9001,
+    "node_id": "I_kwDOA",
+    "number": 7,
+    "title": "invoice --total 0 crashes",
+    "body": "### Steps to reproduce\n\n1. `quill invoice --total 0`\n\n### Expected behaviour\n\nExit 0.\n\n### Actual behaviour\n\nZeroDivisionError.\n",
+    "user": {
+      "login": "outsider",
+      "id": 1008,
+      "type": "User"
+    },
+    "labels": [
+      {
+        "id": 1,
+        "name": "factory:candidate",
+        "color": "ededed"
+      }
+    ],
+    "state": "open",
+    "locked": false,
+    "comments": 3,
+    "created_at": "2026-11-24T09:00:00Z",
+    "updated_at": "2026-11-25T10:15:00Z",
+    "author_association": "NONE"
+  }
+}

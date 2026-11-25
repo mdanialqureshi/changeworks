@@ -1,0 +1,16 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "x-github-request-id": "C0DE:1:2:3:4"
+  },
+  "body": {
+    "type": "file",
+    "encoding": "base64",
+    "size": 81,
+    "name": "factory.toml",
+    "path": "factory.toml",
+    "sha": "f00d",
+    "content": "W2ZhY3RvcnldCmNoZWNrX3NjcmlwdCA9ICJzY3JpcHRzL2NoZWNrLnNoIgoK\nW3RyaWFnZV0KaGlnaCA9IFsicGF5bWVudCBnYXRld2F5Il0K\n"
+  }
+}

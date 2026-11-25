@@ -134,8 +134,20 @@ def test_merge_only_after_the_tree_check_and_a_gate_or_earned_route():
     # with both Gate 2 and the auto route removed, likewise
     assert "Merge" not in reachable("Start", avoid={"Gate2", "Routed"})
     routed = {c["StringEquals"]: c["Next"] for c in S["Routed"]["Choices"]}
-    assert routed == {"auto": "Merge"}
-    assert S["Routed"]["Default"] == "Gate2"
+    assert routed == {
+        "auto": "Merge",
+        "gate2": "Gate2",
+        "base_moved": "ReverifyRound",
+        "needs_human": "NeedsHuman",
+    }
+    # an unknown outcome never merges and never asks: a person looks
+    assert S["Routed"]["Default"] == "NeedsHuman"
+
+
+def test_a_paused_spec_stops_as_paused_before_gate_one():
+    specced = {c["StringEquals"]: c["Next"] for c in S["Specced"]["Choices"]}
+    assert specced == {"ok": "Gate1", "paused": "Paused"}
+    assert S["Spec"]["Next"] == "Specced"
 
 
 def test_implement_needs_gate_one():
