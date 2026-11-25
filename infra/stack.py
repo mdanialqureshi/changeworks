@@ -1,6 +1,6 @@
 """The Changeworks control plane as two CDK stacks (DESIGN §2.1, §2.6).
 
-`ChangeworksGuard` holds the Budget, its SNS topic and the breaker. It is
+`ChangeworksGuard` holds the Budget, its SNS topics and the breaker. It is
 deployed first and alone (owner step B, §8), so the $1 and $5 alerts
 exist before anything that could cost money. `Changeworks` holds the rest
 in three groups: the constructs `State`, `Pipeline` and `Guard`.
@@ -333,10 +333,11 @@ def _alert(amount: int, topic_arn: str) -> Any:
 
 
 class GuardStack(Stack):
-    """The Budget, its topic and the breaker: deployed first, alone.
+    """The Budget, its topics and the breaker: deployed first, alone.
 
-    §2.6 row 2 and MJ-3: alerts at $1 and $5 (actual spend). The $5 alert
-    reaches the breaker, which sets ingress reserved concurrency to 0,
+    §2.6 row 2 and MJ-3: alerts at $1 and $5 (actual spend), each on its
+    own topic. The $1 alert only warns (by email, with `alert_email`).
+    The $5 alert reaches the breaker, which sets ingress reserved concurrency to 0,
     sets `pause` and stops open executions. A deny policy alone would not
     stop public function-URL calls or running executions.
     """
@@ -346,17 +347,10 @@ class GuardStack(Stack):
     ) -> None:
         super().__init__(scope, cid, **kwargs)
         alert_email = self.node.try_get_context("alert_email")
-        topic = sns.Topic(self, "BudgetAlerts")
-        topic.add_to_resource_policy(
-            iam.PolicyStatement(
-                principals=[iam.ServicePrincipal("budgets.amazonaws.com")],
-                actions=["sns:Publish"],
-                resources=[topic.topic_arn],
-                conditions={
-                    "StringEquals": {"aws:SourceAccount": self.account}
-                },
-            )
-        )
+        # two topics, so only the $5 alert can trip the breaker: the
+        # Budgets message is free text, and parsing it would be fragile
+        warn = self._topic("WarnAlerts")
+        trip = self._topic("BreakerAlerts")
         log = logs.LogGroup(
             self,
             "Logs-breaker",
@@ -385,9 +379,10 @@ class GuardStack(Stack):
                 ),
             },
         )
-        topic.add_subscription(subs.LambdaSubscription(breaker))
+        trip.add_subscription(subs.LambdaSubscription(breaker))
         if alert_email:
-            topic.add_subscription(subs.EmailSubscription(alert_email))
+            for topic in (warn, trip):
+                topic.add_subscription(subs.EmailSubscription(alert_email))
         budgets.CfnBudget(
             self,
             "Budget",
@@ -399,7 +394,8 @@ class GuardStack(Stack):
                 ),
             ),
             notifications_with_subscribers=[
-                _alert(amount, topic.topic_arn) for amount in (1, 5)
+                _alert(1, warn.topic_arn),
+                _alert(5, trip.topic_arn),
             ],
         )
         breaker.add_to_role_policy(
@@ -453,7 +449,23 @@ class GuardStack(Stack):
                 ],
             )
         )
-        CfnOutput(self, "BudgetTopicArn", value=topic.topic_arn)
+        CfnOutput(self, "WarnTopicArn", value=warn.topic_arn)
+        CfnOutput(self, "BreakerTopicArn", value=trip.topic_arn)
+
+    def _topic(self, cid: str) -> sns.Topic:
+        """A topic only this account's Budgets may publish to."""
+        topic = sns.Topic(self, cid)
+        topic.add_to_resource_policy(
+            iam.PolicyStatement(
+                principals=[iam.ServicePrincipal("budgets.amazonaws.com")],
+                actions=["sns:Publish"],
+                resources=[topic.topic_arn],
+                conditions={
+                    "StringEquals": {"aws:SourceAccount": self.account}
+                },
+            )
+        )
+        return topic
 
 
 class ChangeworksStack(Stack):

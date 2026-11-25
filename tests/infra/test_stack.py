@@ -198,6 +198,32 @@ def test_budget_alerts_at_one_and_five_dollars_reach_the_breaker(g):
     g.resource_count_is("AWS::Lambda::Function", 1)  # the breaker only
 
 
+def test_only_the_five_dollar_alert_reaches_the_breaker(g):
+    res = g.to_json()["Resources"]
+    (budget,) = of_type(res, "AWS::Budgets::Budget").values()
+    topic_of = {
+        n["Notification"]["Threshold"]: n["Subscribers"][0]["Address"]["Ref"]
+        for n in budget["Properties"]["NotificationsWithSubscribers"]
+    }
+    assert topic_of[1] != topic_of[5]
+    (sub,) = [
+        s
+        for s in of_type(res, "AWS::SNS::Subscription").values()
+        if s["Properties"]["Protocol"] == "lambda"
+    ]
+    assert sub["Properties"]["TopicArn"] == {"Ref": topic_of[5]}
+
+
+def test_alert_email_gets_both_alerts():
+    res = synth_guard(alert_email="me@example.com").to_json()["Resources"]
+    emails = [
+        s
+        for s in of_type(res, "AWS::SNS::Subscription").values()
+        if s["Properties"]["Protocol"] == "email"
+    ]
+    assert len(emails) == 2
+
+
 def test_budget_and_breaker_live_only_in_the_guard_stack(t):
     t.resource_count_is("AWS::Budgets::Budget", 0)
     t.resource_count_is("AWS::SNS::Topic", 0)
