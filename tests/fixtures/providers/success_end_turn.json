@@ -1,0 +1,33 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json",
+    "request-id": "req_011CVExample0001"
+  },
+  "body": {
+    "id": "msg_011CVEndTurn0002",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-haiku-5-5",
+    "content": [
+      {
+        "type": "thinking",
+        "thinking": "",
+        "signature": "EqQBCkgIBRABGAIiQAnotherSignatureNotReal"
+      },
+      {
+        "type": "text",
+        "text": "The module sums line amounts; nothing to change."
+      }
+    ],
+    "stop_reason": "end_turn",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 180,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 2150,
+      "output_tokens": 40,
+      "service_tier": "standard"
+    }
+  }
+}

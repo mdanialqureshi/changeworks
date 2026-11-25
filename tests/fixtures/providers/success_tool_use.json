@@ -1,0 +1,41 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json",
+    "request-id": "req_011CVExample0001"
+  },
+  "body": {
+    "id": "msg_011CVToolUse0001",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-haiku-5-5",
+    "content": [
+      {
+        "type": "thinking",
+        "thinking": "",
+        "signature": "EqQBCkgIBRABGAIiQExampleSignatureNotReal"
+      },
+      {
+        "type": "text",
+        "text": "I'll read the totals module."
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_011CVRead0001",
+        "name": "read_file",
+        "input": {
+          "path": "src/billing/totals.py"
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 412,
+      "cache_creation_input_tokens": 2150,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 96,
+      "service_tier": "standard"
+    }
+  }
+}
