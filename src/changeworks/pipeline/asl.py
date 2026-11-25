@@ -51,9 +51,15 @@ ROLES = (
 ANY = ["States.ALL"]
 
 
-def _task(role: str, arns: dict[str, str], payload: dict[str, Any],
-          nxt: str, *, wait: bool = False,
-          timeout: int | None = None) -> dict[str, Any]:
+def _task(
+    role: str,
+    arns: dict[str, str],
+    payload: dict[str, Any],
+    nxt: str,
+    *,
+    wait: bool = False,
+    timeout: int | None = None,
+) -> dict[str, Any]:
     """A Lambda task. With `wait`, it sleeps on a task token."""
     resource = "arn:aws:states:::lambda:invoke"
     params: dict[str, Any] = {"FunctionName": arns[role]}
@@ -68,26 +74,39 @@ def _task(role: str, arns: dict[str, str], payload: dict[str, Any],
         "Parameters": params,
         "ResultPath": "$.last",
         "Next": nxt,
-        "Retry": [{
-            "ErrorEquals": ["Lambda.TooManyRequestsException",
-                            "Lambda.ServiceException"],
-            "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2.0,
-        }],
-        "Catch": [{"ErrorEquals": ANY, "ResultPath": "$.error",
-                   "Next": "Failed"}],
+        "Retry": [
+            {
+                "ErrorEquals": [
+                    "Lambda.TooManyRequestsException",
+                    "Lambda.ServiceException",
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+            }
+        ],
+        "Catch": [
+            {"ErrorEquals": ANY, "ResultPath": "$.error", "Next": "Failed"}
+        ],
     }
     if not wait:
         # a Lambda's return sits under Payload; a callback's output is
         # the result itself. Both end up as $.last.outcome (+ details).
-        state["ResultSelector"] = {"outcome.$": "$.Payload.outcome",
-                                   "data.$": "$.Payload"}
+        state["ResultSelector"] = {
+            "outcome.$": "$.Payload.outcome",
+            "data.$": "$.Payload",
+        }
     if wait:
         state["TimeoutSeconds"] = timeout
         # a gate or run that never calls back ends the item cleanly
-        state["Catch"].insert(0, {
-            "ErrorEquals": ["States.Timeout"], "ResultPath": "$.error",
-            "Next": "TimedOut",
-        })
+        state["Catch"].insert(
+            0,
+            {
+                "ErrorEquals": ["States.Timeout"],
+                "ResultPath": "$.error",
+                "Next": "TimedOut",
+            },
+        )
     return state
 
 
@@ -101,20 +120,25 @@ def _keys(stage: str) -> dict[str, Any]:
     }
 
 
-def _choice(var: str, cases: dict[str, str], default: str
-            ) -> dict[str, Any]:
+def _choice(var: str, cases: dict[str, str], default: str) -> dict[str, Any]:
     return {
         "Type": "Choice",
-        "Choices": [{"Variable": var, "StringEquals": value, "Next": nxt}
-                    for value, nxt in cases.items()],
+        "Choices": [
+            {"Variable": var, "StringEquals": value, "Next": nxt}
+            for value, nxt in cases.items()
+        ],
         "Default": default,
     }
 
 
 def _stop(reason: str) -> dict[str, Any]:
     """Name the run stop, then record it."""
-    return {"Type": "Pass", "Result": reason, "ResultPath": "$.stop",
-            "Next": "Record"}
+    return {
+        "Type": "Pass",
+        "Result": reason,
+        "ResultPath": "$.stop",
+        "Next": "Record",
+    }
 
 
 def definition(arns: dict[str, str]) -> dict[str, Any]:
@@ -126,55 +150,99 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
     states: dict[str, Any] = {
         "Start": {
             "Type": "Pass",
-            "Parameters": {"item.$": "$.item", "round": 0, "attempt": 1,
-                           "throttles": 0, "asked": 0},
+            "Parameters": {
+                "item.$": "$.item",
+                "round": 0,
+                "attempt": 1,
+                "throttles": 0,
+                "asked": 0,
+            },
             "Next": "Intake",
         },
         # §2.2 step 2: accept, needs-info (one round), reject
         "Intake": _task("intake", arns, _keys("intake"), "Triaged"),
-        "Triaged": _choice(out, {
-            "accept": "Reserve",
-            "needs_info": "AskedBefore",
-            "paused": "Paused",
-        }, "Rejected"),
+        "Triaged": _choice(
+            out,
+            {
+                "accept": "Reserve",
+                "needs_info": "AskedBefore",
+                "paused": "Paused",
+            },
+            "Rejected",
+        ),
         "AskedBefore": {
             "Type": "Choice",
-            "Choices": [{"Variable": "$.asked", "NumericGreaterThanEquals":
-                         1, "Next": "Ambiguous"}],
+            "Choices": [
+                {
+                    "Variable": "$.asked",
+                    "NumericGreaterThanEquals": 1,
+                    "Next": "Ambiguous",
+                }
+            ],
             "Default": "CountAsk",
         },
-        "CountAsk": {"Type": "Pass",
-                     "Parameters": _carry(asked="States.MathAdd($.asked, 1)"),
-                     "Next": "WaitInfo"},
-        "WaitInfo": _task("gate", arns, {**_keys("needs_info")}, "Intake",
-                          wait=True, timeout=GATE_TIMEOUT),
+        "CountAsk": {
+            "Type": "Pass",
+            "Parameters": _carry(asked="States.MathAdd($.asked, 1)"),
+            "Next": "WaitInfo",
+        },
+        "WaitInfo": _task(
+            "gate",
+            arns,
+            {**_keys("needs_info")},
+            "Intake",
+            wait=True,
+            timeout=GATE_TIMEOUT,
+        ),
         "Ambiguous": _stop("R-AMBIGUOUS"),
         "Rejected": _stop("rejected"),
         # §2.2 step 3: reserve before anything runs
         "Reserve": _task("ledger", arns, {**_keys("reserve")}, "Reserved"),
-        "Reserved": _choice(out, {"ok": "Spec", "paused": "Paused"},
-                            "BudgetExceeded"),
+        "Reserved": _choice(
+            out, {"ok": "Spec", "paused": "Paused"}, "BudgetExceeded"
+        ),
         "BudgetExceeded": _stop("budget_exceeded"),
         # §2.2 step 4: spec, then Gate 1
         "Spec": _task("spec", arns, _keys("spec"), "Gate1"),
-        "Gate1": _task("gate", arns, _keys("gate1"), "Gate1Said",
-                       wait=True, timeout=GATE_TIMEOUT),
-        "Gate1Said": _choice(out, {"approved": "Implement",
-                                   "redraft": "Spec"}, "Refused"),
+        "Gate1": _task(
+            "gate",
+            arns,
+            _keys("gate1"),
+            "Gate1Said",
+            wait=True,
+            timeout=GATE_TIMEOUT,
+        ),
+        "Gate1Said": _choice(
+            out, {"approved": "Implement", "redraft": "Spec"}, "Refused"
+        ),
         "Refused": _stop("refused_at_gate1"),
         # §2.2 steps 5–6: implement as an Actions run
-        "Implement": _task("dispatch", arns, _keys("implement"),
-                           "Implemented", wait=True, timeout=RUN_TIMEOUT),
-        "Implemented": _choice(out, {
-            "ok": "Verify",
-            "throttled": "TooManyThrottles",
-            "paused": "Paused",
-        }, "ImplementStopped"),
+        "Implement": _task(
+            "dispatch",
+            arns,
+            _keys("implement"),
+            "Implemented",
+            wait=True,
+            timeout=RUN_TIMEOUT,
+        ),
+        "Implemented": _choice(
+            out,
+            {
+                "ok": "Verify",
+                "throttled": "TooManyThrottles",
+                "paused": "Paused",
+            },
+            "ImplementStopped",
+        ),
         "TooManyThrottles": {
             "Type": "Choice",
-            "Choices": [{"Variable": "$.throttles",
-                         "NumericGreaterThanEquals": MAX_THROTTLES,
-                         "Next": "NeedsHuman"}],
+            "Choices": [
+                {
+                    "Variable": "$.throttles",
+                    "NumericGreaterThanEquals": MAX_THROTTLES,
+                    "Next": "NeedsHuman",
+                }
+            ],
             "Default": "CountThrottle",
         },
         "CountThrottle": {
@@ -182,66 +250,105 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
             "Parameters": _carry(
                 throttles="States.MathAdd($.throttles, 1)",
                 attempt="States.MathAdd($.attempt, 1)",
-                wait="$.last.wait_seconds"),
+                wait="$.last.wait_seconds",
+            ),
             "Next": "WaitForReset",
         },
         # the reset time from the error, plus jitter, set by dispatch
-        "WaitForReset": {"Type": "Wait", "SecondsPath": "$.wait",
-                         "Next": "Implement"},
+        "WaitForReset": {
+            "Type": "Wait",
+            "SecondsPath": "$.wait",
+            "Next": "Implement",
+        },
         # budget_exceeded, monthly_budget and the like end the item
-        "ImplementStopped": {"Type": "Pass", "ResultPath": "$.stop",
-                             "InputPath": "$.last.outcome",
-                             "Next": "Record"},
+        "ImplementStopped": {
+            "Type": "Pass",
+            "ResultPath": "$.stop",
+            "InputPath": "$.last.outcome",
+            "Next": "Record",
+        },
         # §2.2 step 7: offline verify with holdouts
-        "Verify": _task("dispatch", arns, _keys("verify"), "Verified",
-                        wait=True, timeout=RUN_TIMEOUT),
+        "Verify": _task(
+            "dispatch",
+            arns,
+            _keys("verify"),
+            "Verified",
+            wait=True,
+            timeout=RUN_TIMEOUT,
+        ),
         "Verified": _choice(out, {"pass": "Review"}, "AnotherRound"),
         # §2.2 step 8: tool-less review
-        "Review": _task("review", arns, _keys("review"), "Reviewed",
-                        wait=True, timeout=RUN_TIMEOUT),
-        "Reviewed": _choice(out, {"pass": "Publish",
-                                  "blocking": "AnotherRound"},
-                            "NeedsHuman"),
+        "Review": _task(
+            "review",
+            arns,
+            _keys("review"),
+            "Reviewed",
+            wait=True,
+            timeout=RUN_TIMEOUT,
+        ),
+        "Reviewed": _choice(
+            out, {"pass": "Publish", "blocking": "AnotherRound"}, "NeedsHuman"
+        ),
         "AnotherRound": {
             "Type": "Choice",
-            "Choices": [{"Variable": "$.round",
-                         "NumericGreaterThanEquals": MAX_ROUNDS,
-                         "Next": "CiRounds"}],
+            "Choices": [
+                {
+                    "Variable": "$.round",
+                    "NumericGreaterThanEquals": MAX_ROUNDS,
+                    "Next": "CiRounds",
+                }
+            ],
             "Default": "CountRound",
         },
         "CountRound": {
             "Type": "Pass",
-            "Parameters": _carry(round="States.MathAdd($.round, 1)",
-                                 attempt="States.MathAdd($.attempt, 1)"),
+            "Parameters": _carry(
+                round="States.MathAdd($.round, 1)",
+                attempt="States.MathAdd($.attempt, 1)",
+            ),
             "Next": "Implement",
         },
         "CiRounds": _stop("ci_rounds"),
         # §2.2 step 9: push, tree check, draft PR, then repo CI
         "Publish": _task("publish", arns, _keys("publish"), "Published"),
         "Published": _choice(out, {"ok": "CiWait"}, "NeedsHuman"),
-        "CiWait": _task("gate", arns, _keys("ci"), "CiSaid", wait=True,
-                        timeout=CI_TIMEOUT),
+        "CiWait": _task(
+            "gate", arns, _keys("ci"), "CiSaid", wait=True, timeout=CI_TIMEOUT
+        ),
         "CiSaid": _choice(out, {"green": "AutoOrGate"}, "AnotherRound"),
         # §2.2 step 10: auto-merge only for earned docs; else Gate 2
         "AutoOrGate": _task("merge", arns, _keys("route"), "Routed"),
         "Routed": _choice(out, {"auto": "Merge"}, "Gate2"),
-        "Gate2": _task("gate", arns, _keys("gate2"), "Gate2Said",
-                       wait=True, timeout=GATE_TIMEOUT),
-        "Gate2Said": _choice(out, {"approved": "Merge",
-                                   "new_push": "Verify"}, "Refused2"),
+        "Gate2": _task(
+            "gate",
+            arns,
+            _keys("gate2"),
+            "Gate2Said",
+            wait=True,
+            timeout=GATE_TIMEOUT,
+        ),
+        "Gate2Said": _choice(
+            out, {"approved": "Merge", "new_push": "Verify"}, "Refused2"
+        ),
         "Refused2": _stop("refused_at_gate2"),
         # §2.2 step 11: merge the verified head, or verify again
         "Merge": _task("merge", arns, _keys("merge"), "Merged"),
-        "Merged": _choice(out, {"merged": "Done",
-                                "base_moved": "ReverifyRound"},
-                          "NeedsHuman"),
+        "Merged": _choice(
+            out,
+            {"merged": "Done", "base_moved": "ReverifyRound"},
+            "NeedsHuman",
+        ),
         # BL-4: a base that moved after verify means verify again, as a
         # round; never merge a tree nobody verified
         "ReverifyRound": {
             "Type": "Choice",
-            "Choices": [{"Variable": "$.round",
-                         "NumericGreaterThanEquals": MAX_ROUNDS,
-                         "Next": "CiRounds"}],
+            "Choices": [
+                {
+                    "Variable": "$.round",
+                    "NumericGreaterThanEquals": MAX_ROUNDS,
+                    "Next": "CiRounds",
+                }
+            ],
             "Default": "CountReverify",
         },
         "CountReverify": {
@@ -257,13 +364,23 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
         "Record": {
             "Type": "Task",
             "Resource": "arn:aws:states:::lambda:invoke",
-            "Parameters": {"FunctionName": arns["record"],
-                           "Payload": {"stage": "record",
-                                       "item.$": "$.item",
-                                       "stop.$": "$.stop"}},
+            "Parameters": {
+                "FunctionName": arns["record"],
+                "Payload": {
+                    "stage": "record",
+                    "item.$": "$.item",
+                    "stop.$": "$.stop",
+                },
+            },
             "ResultPath": None,
-            "Retry": [{"ErrorEquals": ANY, "IntervalSeconds": 5,
-                       "MaxAttempts": 5, "BackoffRate": 2.0}],
+            "Retry": [
+                {
+                    "ErrorEquals": ANY,
+                    "IntervalSeconds": 5,
+                    "MaxAttempts": 5,
+                    "BackoffRate": 2.0,
+                }
+            ],
             "Next": "End",
         },
         "End": {"Type": "Succeed"},
@@ -278,7 +395,12 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
 
 def _carry(**changes: str) -> dict[str, Any]:
     """Keep the counters, applying `changes` (intrinsics or paths)."""
-    keep = {"item": "$.item", "round": "$.round", "attempt": "$.attempt",
-            "throttles": "$.throttles", "asked": "$.asked"}
+    keep = {
+        "item": "$.item",
+        "round": "$.round",
+        "attempt": "$.attempt",
+        "throttles": "$.throttles",
+        "asked": "$.asked",
+    }
     keep.update(changes)
     return {f"{key}.$": value for key, value in keep.items()}

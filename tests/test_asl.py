@@ -13,8 +13,10 @@ from changeworks.pipeline.asl import (
     definition,
 )
 
-ARNS = {role: f"arn:aws:lambda:us-east-1:111111111111:function:{role}"
-        for role in ROLES}
+ARNS = {
+    role: f"arn:aws:lambda:us-east-1:111111111111:function:{role}"
+    for role in ROLES
+}
 D = definition(ARNS)
 S = D["States"]
 
@@ -64,16 +66,26 @@ def test_every_path_ends_in_record_then_succeeds():
 
 
 def test_every_waiting_task_has_a_timeout_and_catches_it():
-    waits = {n: s for n, s in S.items()
-             if s["Type"] == "Task"
-             and s["Resource"].endswith(".waitForTaskToken")}
-    assert {"Gate1", "Gate2", "Implement", "Verify", "Review",
-            "CiWait", "WaitInfo"} <= set(waits)
+    waits = {
+        n: s
+        for n, s in S.items()
+        if s["Type"] == "Task" and s["Resource"].endswith(".waitForTaskToken")
+    }
+    assert {
+        "Gate1",
+        "Gate2",
+        "Implement",
+        "Verify",
+        "Review",
+        "CiWait",
+        "WaitInfo",
+    } <= set(waits)
     for name, state in waits.items():
         assert state["TimeoutSeconds"] > 0, name
         assert state["Catch"][0]["ErrorEquals"] == ["States.Timeout"]
-        assert state["Parameters"]["Payload"]["task_token.$"] == \
-            "$$.Task.Token"
+        assert (
+            state["Parameters"]["Payload"]["task_token.$"] == "$$.Task.Token"
+        )
     assert S["Gate1"]["TimeoutSeconds"] == GATE_TIMEOUT
     assert S["Gate2"]["TimeoutSeconds"] == GATE_TIMEOUT
     assert S["Implement"]["TimeoutSeconds"] == RUN_TIMEOUT > 35 * 60
@@ -88,11 +100,16 @@ def test_the_state_carries_keys_never_bodies():
 
 def test_throttled_waits_then_reruns_implement_never_fails():
     assert S["Implemented"]["Choices"][1] == {
-        "Variable": "$.last.outcome", "StringEquals": "throttled",
-        "Next": "TooManyThrottles"}
+        "Variable": "$.last.outcome",
+        "StringEquals": "throttled",
+        "Next": "TooManyThrottles",
+    }
     assert S["CountThrottle"]["Next"] == "WaitForReset"
-    assert S["WaitForReset"] == {"Type": "Wait", "SecondsPath": "$.wait",
-                                 "Next": "Implement"}
+    assert S["WaitForReset"] == {
+        "Type": "Wait",
+        "SecondsPath": "$.wait",
+        "Next": "Implement",
+    }
     params = S["CountThrottle"]["Parameters"]
     assert params["attempt.$"] == "States.MathAdd($.attempt, 1)"
 
