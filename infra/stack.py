@@ -1,9 +1,15 @@
-"""The Changeworks control plane as one CDK stack (DESIGN §2.1).
+"""The Changeworks control plane as two CDK stacks (DESIGN §2.1, §2.6).
 
-DESIGN §2.8 sketches three stacks (core, pipeline, observe). They are one
-stack here, in three groups, because cross-stack references would make
-`cdk destroy` order-dependent and buy nothing at this size. The groups
-are the constructs `State`, `Pipeline` and `Guard`.
+`ChangeworksGuard` holds the Budget, its SNS topic and the breaker. It is
+deployed first and alone (owner step B, §8), so the $1 and $5 alerts
+exist before anything that could cost money. `Changeworks` holds the rest
+in three groups: the constructs `State`, `Pipeline` and `Guard`.
+
+DESIGN §2.8 sketches core, pipeline and observe stacks. They are not
+split further, and the two stacks share no CloudFormation references:
+the breaker finds the ingress function, the pause parameter and the state
+machine by their fixed names. So either stack deploys or destroys on its
+own, in any order.
 
 What the stack holds and what it never holds:
 - no VPC, NAT, ECR, Fargate or S3 (Route A; §2.1 "Dropped");
@@ -19,7 +25,8 @@ Context the stack reads (`cdk.json` or `-c key=value`):
 - `oidc_subjects`: the exact rendered `sub` claims, one per installed
   repo, read from GitHub in M0b (`scripts/subject.py`). Without them the
   stack deploys with no callback role: nothing on GitHub can call back.
-- `alert_email`: optional; gets the $1 budget alert.
+- `alert_email`: optional (guard stack); gets both budget alerts by
+  email as well as the breaker.
 """
 
 from typing import Any
@@ -72,6 +79,8 @@ PREFIX = "/changeworks"
 SECRETS = f"{PREFIX}/secret"  # SecureStrings, written by the owner
 GITHUB_OIDC = "token.actions.githubusercontent.com"
 MACHINE_NAME = "changeworks-item"
+FUNCTION_PREFIX = "changeworks-"  # fixed names: the breaker and CLI find
+#: functions without cross-stack references
 RUNTIME = lambda_.Runtime.PYTHON_3_14
 ARCH = lambda_.Architecture.ARM_64
 
@@ -91,9 +100,11 @@ SECRET_READERS = {
 #: Plain parameters the stack creates; the owner may change them.
 PARAMETERS = {
     "pause": "false",
-    "caps": ('{"task_usd": 0.25, "day_usd": 2, "month_usd": 5, '
-             '"plan_runs_per_day": 40, "plan_turns": 40, '
-             '"plan_minutes": 30}'),
+    "caps": (
+        '{"task_usd": 0.25, "day_usd": 2, "month_usd": 5, '
+        '"plan_runs_per_day": 40, "plan_turns": 40, '
+        '"plan_minutes": 30}'
+    ),
     "approvers": "[]",
     "models": '{"default": "claude-haiku-5-5"}',
 }
@@ -105,11 +116,14 @@ class State(Construct):
     def __init__(self, scope: Construct, cid: str) -> None:
         super().__init__(scope, cid)
         self.table = dynamodb.Table(
-            self, "Table",
+            self,
+            "Table",
             partition_key=dynamodb.Attribute(
-                name="pk", type=dynamodb.AttributeType.STRING),
+                name="pk", type=dynamodb.AttributeType.STRING
+            ),
             sort_key=dynamodb.Attribute(
-                name="sk", type=dynamodb.AttributeType.STRING),
+                name="sk", type=dynamodb.AttributeType.STRING
+            ),
             # provisioned 5/5: inside the always-free 25/25
             billing_mode=dynamodb.BillingMode.PROVISIONED,
             read_capacity=5,
@@ -119,8 +133,11 @@ class State(Construct):
         )
         self.params = {
             name: ssm.StringParameter(
-                self, f"P-{name}", parameter_name=f"{PREFIX}/{name}",
-                string_value=value)
+                self,
+                f"P-{name}",
+                parameter_name=f"{PREFIX}/{name}",
+                string_value=value,
+            )
             for name, value in PARAMETERS.items()
         }
 
@@ -128,72 +145,92 @@ class State(Construct):
 class Pipeline(Construct):
     """The functions, the state machine and the two function URLs."""
 
-    def __init__(self, scope: Construct, cid: str, *, state: State,
-                 code: lambda_.Code) -> None:
+    def __init__(
+        self, scope: Construct, cid: str, *, state: State, code: lambda_.Code
+    ) -> None:
         super().__init__(scope, cid)
         stack = Stack.of(self)
         self.functions: dict[str, lambda_.Function] = {}
-        names = list(ROLES) + ["ingress", "holdout", "breaker", "monitor"]
+        names = list(ROLES) + ["ingress", "holdout", "monitor"]
         for role in names:
             self.functions[role] = self._function(role, code, state)
         fn = self.functions
         fn["ingress"].node.default_child.add_property_override(
-            "ReservedConcurrentExecutions", 5)
+            "ReservedConcurrentExecutions", 5
+        )
         fn["holdout"].node.default_child.add_property_override(
-            "ReservedConcurrentExecutions", 2)
+            "ReservedConcurrentExecutions", 2
+        )
         # the item's state machine, from the same definition the tests read.
         # Its name is fixed so its ARN is a plain string: the functions
         # need the ARN and the machine needs theirs, and two references
         # the other way round would be a cycle CloudFormation refuses.
         self.machine_arn = stack.format_arn(
-            service="states", resource="stateMachine",
+            service="states",
+            resource="stateMachine",
             resource_name=MACHINE_NAME,
-            arn_format=ArnFormat.COLON_RESOURCE_NAME)
+            arn_format=ArnFormat.COLON_RESOURCE_NAME,
+        )
         arns = {role: fn[role].function_arn for role in ROLES}
         self.machine = sfn.StateMachine(
-            self, "Item",
+            self,
+            "Item",
             state_machine_name=MACHINE_NAME,
             state_machine_type=sfn.StateMachineType.STANDARD,
             definition_body=sfn.DefinitionBody.from_string(
-                stack.to_json_string(definition(arns))),
+                stack.to_json_string(definition(arns))
+            ),
             removal_policy=RemovalPolicy.DESTROY,
         )
         for role in ROLES:
             fn[role].grant_invoke(self.machine)
-        fn["ingress"].add_to_role_policy(iam.PolicyStatement(
-            actions=["states:StartExecution"],
-            resources=[self.machine_arn]))
+        fn["ingress"].add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["states:StartExecution"], resources=[self.machine_arn]
+            )
+        )
         # SendTaskSuccess/Failure take no resource scope (§2.1 invariant)
         for role in ("ingress", "gate"):  # webhooks and gates resume
-            fn[role].add_to_role_policy(iam.PolicyStatement(
-                actions=["states:SendTaskSuccess",
-                         "states:SendTaskFailure"],
-                resources=["*"]))
+            fn[role].add_to_role_policy(
+                iam.PolicyStatement(
+                    actions=[
+                        "states:SendTaskSuccess",
+                        "states:SendTaskFailure",
+                    ],
+                    resources=["*"],
+                )
+            )
         for role in ("ingress", "dispatch", "gate"):
             fn[role].add_environment("STATE_MACHINE", self.machine_arn)
         # the two public doors, each capped above
         self.ingress_url = fn["ingress"].add_function_url(
-            auth_type=lambda_.FunctionUrlAuthType.NONE)
+            auth_type=lambda_.FunctionUrlAuthType.NONE
+        )
         self.holdout_url = fn["holdout"].add_function_url(
-            auth_type=lambda_.FunctionUrlAuthType.NONE)
+            auth_type=lambda_.FunctionUrlAuthType.NONE
+        )
 
-    def _function(self, role: str, code: lambda_.Code,
-                  state: State) -> lambda_.Function:
+    def _function(
+        self, role: str, code: lambda_.Code, state: State
+    ) -> lambda_.Function:
         log = logs.LogGroup(
-            self, f"Logs-{role}",
+            self,
+            f"Logs-{role}",
             retention=logs.RetentionDays.TWO_WEEKS,
-            removal_policy=RemovalPolicy.DESTROY)
+            removal_policy=RemovalPolicy.DESTROY,
+        )
         function = lambda_.Function(
-            self, f"Fn-{role}",
+            self,
+            f"Fn-{role}",
             runtime=RUNTIME,
             architecture=ARCH,
             code=code,
+            function_name=f"{FUNCTION_PREFIX}{role}",
             handler=f"changeworks.lambdas.{role}.handler",
-            timeout=Duration.seconds(60 if role != "breaker" else 30),
+            timeout=Duration.seconds(60),
             memory_size=256,
             log_group=log,
-            environment={"TABLE": state.table.table_name,
-                         "PARAMS": PREFIX},
+            environment={"TABLE": state.table.table_name, "PARAMS": PREFIX},
         )
         if role == "holdout":
             # holdout read only: the one function that sees HOLDOUT#
@@ -204,64 +241,38 @@ class Pipeline(Construct):
             state.params[name].grant_read(function)
         stack = Stack.of(self)
         for secret in SECRET_READERS.get(role, ()):
-            function.add_to_role_policy(iam.PolicyStatement(
-                actions=["ssm:GetParameter"],
-                resources=[stack.format_arn(
-                    service="ssm", resource="parameter",
-                    resource_name=f"{SECRETS[1:]}/{secret}")],
-            ))
+            function.add_to_role_policy(
+                iam.PolicyStatement(
+                    actions=["ssm:GetParameter"],
+                    resources=[
+                        stack.format_arn(
+                            service="ssm",
+                            resource="parameter",
+                            resource_name=f"{SECRETS[1:]}/{secret}",
+                        )
+                    ],
+                )
+            )
         return function
 
 
 class Guard(Construct):
-    """Budget, breaker, escape monitor, and the GitHub callback role."""
+    """The escape monitor and the GitHub callback role."""
 
-    def __init__(self, scope: Construct, cid: str, *, state: State,
-                 pipeline: Pipeline, subjects: list[str],
-                 alert_email: str | None) -> None:
+    def __init__(
+        self,
+        scope: Construct,
+        cid: str,
+        *,
+        pipeline: Pipeline,
+        subjects: list[str],
+    ) -> None:
         super().__init__(scope, cid)
-        stack = Stack.of(self)
         fn = pipeline.functions
-        # §2.6 row 2: the $5 alert trips the breaker (MJ-3)
-        self.topic = sns.Topic(self, "BudgetAlerts")
-        self.topic.add_to_resource_policy(iam.PolicyStatement(
-            principals=[iam.ServicePrincipal("budgets.amazonaws.com")],
-            actions=["sns:Publish"],
-            resources=[self.topic.topic_arn],
-            conditions={"StringEquals": {
-                "aws:SourceAccount": stack.account}},
-        ))
-        self.topic.add_subscription(subs.LambdaSubscription(fn["breaker"]))
-        if alert_email:
-            self.topic.add_subscription(subs.EmailSubscription(alert_email))
-        budgets.CfnBudget(
-            self, "Budget",
-            budget=budgets.CfnBudget.BudgetDataProperty(
-                budget_type="COST", time_unit="MONTHLY",
-                budget_limit=budgets.CfnBudget.SpendProperty(
-                    amount=5, unit="USD")),
-            notifications_with_subscribers=[
-                _alert(amount, self.topic.topic_arn) for amount in (1, 5)],
-        )
-        breaker = fn["breaker"]
-        breaker.add_environment("INGRESS", fn["ingress"].function_name)
-        breaker.add_environment("STATE_MACHINE", pipeline.machine_arn)
-        breaker.add_to_role_policy(iam.PolicyStatement(
-            actions=["lambda:PutFunctionConcurrency"],
-            resources=[fn["ingress"].function_arn]))
-        state.params["pause"].grant_write(breaker)
-        breaker.add_to_role_policy(iam.PolicyStatement(
-            actions=["states:ListExecutions"],
-            resources=[pipeline.machine_arn]))
-        breaker.add_to_role_policy(iam.PolicyStatement(
-            actions=["states:StopExecution"],
-            resources=[stack.format_arn(
-                service="states", resource="execution",
-                resource_name=f"{MACHINE_NAME}:*",
-                arn_format=ArnFormat.COLON_RESOURCE_NAME)]))
         # §2.1: a daily escape monitor (GitHub disables idle cron jobs)
         events.Rule(
-            self, "Daily",
+            self,
+            "Daily",
             schedule=events.Schedule.cron(minute="17", hour="6"),
             targets=[targets.LambdaFunction(fn["monitor"])],
         )
@@ -269,27 +280,40 @@ class Guard(Construct):
         self.callback_role: iam.Role | None = None
         if subjects:
             provider = iam.CfnOIDCProvider(
-                self, "GitHubOidc", url=f"https://{GITHUB_OIDC}",
-                client_id_list=["sts.amazonaws.com"])
+                self,
+                "GitHubOidc",
+                url=f"https://{GITHUB_OIDC}",
+                client_id_list=["sts.amazonaws.com"],
+            )
             self.callback_role = iam.Role(
-                self, "Callback",
+                self,
+                "Callback",
                 assumed_by=iam.FederatedPrincipal(
                     provider.attr_arn,
-                    conditions={"StringEquals": {
-                        f"{GITHUB_OIDC}:aud": "sts.amazonaws.com",
-                        f"{GITHUB_OIDC}:sub": subjects,
-                    }},
-                    assume_role_action="sts:AssumeRoleWithWebIdentity"),
+                    conditions={
+                        "StringEquals": {
+                            f"{GITHUB_OIDC}:aud": "sts.amazonaws.com",
+                            f"{GITHUB_OIDC}:sub": subjects,
+                        }
+                    },
+                    assume_role_action="sts:AssumeRoleWithWebIdentity",
+                ),
                 max_session_duration=Duration.hours(1),
             )
             # these actions take no resource scope (§2.1 invariant): only
             # implement and verify tokens ever leave the table
-            self.callback_role.add_to_policy(iam.PolicyStatement(
-                actions=["states:SendTaskSuccess",
-                         "states:SendTaskFailure"],
-                resources=["*"]))
-            CfnOutput(self, "CallbackRoleArn",
-                      value=self.callback_role.role_arn)
+            self.callback_role.add_to_policy(
+                iam.PolicyStatement(
+                    actions=[
+                        "states:SendTaskSuccess",
+                        "states:SendTaskFailure",
+                    ],
+                    resources=["*"],
+                )
+            )
+            CfnOutput(
+                self, "CallbackRoleArn", value=self.callback_role.role_arn
+            )
 
 
 def _alert(amount: int, topic_arn: str) -> Any:
@@ -298,17 +322,146 @@ def _alert(amount: int, topic_arn: str) -> Any:
             comparison_operator="GREATER_THAN",
             notification_type="ACTUAL",
             threshold=amount,
-            threshold_type="ABSOLUTE_VALUE"),
-        subscribers=[budgets.CfnBudget.SubscriberProperty(
-            subscription_type="SNS", address=topic_arn)],
+            threshold_type="ABSOLUTE_VALUE",
+        ),
+        subscribers=[
+            budgets.CfnBudget.SubscriberProperty(
+                subscription_type="SNS", address=topic_arn
+            )
+        ],
     )
+
+
+class GuardStack(Stack):
+    """The Budget, its topic and the breaker: deployed first, alone.
+
+    §2.6 row 2 and MJ-3: alerts at $1 and $5 (actual spend). The $5 alert
+    reaches the breaker, which sets ingress reserved concurrency to 0,
+    sets `pause` and stops open executions. A deny policy alone would not
+    stop public function-URL calls or running executions.
+    """
+
+    def __init__(
+        self, scope: Construct, cid: str, *, code: lambda_.Code, **kwargs: Any
+    ) -> None:
+        super().__init__(scope, cid, **kwargs)
+        alert_email = self.node.try_get_context("alert_email")
+        topic = sns.Topic(self, "BudgetAlerts")
+        topic.add_to_resource_policy(
+            iam.PolicyStatement(
+                principals=[iam.ServicePrincipal("budgets.amazonaws.com")],
+                actions=["sns:Publish"],
+                resources=[topic.topic_arn],
+                conditions={
+                    "StringEquals": {"aws:SourceAccount": self.account}
+                },
+            )
+        )
+        log = logs.LogGroup(
+            self,
+            "Logs-breaker",
+            retention=logs.RetentionDays.TWO_WEEKS,
+            removal_policy=RemovalPolicy.DESTROY,
+        )
+        breaker = lambda_.Function(
+            self,
+            "Breaker",
+            function_name=f"{FUNCTION_PREFIX}breaker",
+            runtime=RUNTIME,
+            architecture=ARCH,
+            code=code,
+            handler="changeworks.lambdas.breaker.handler",
+            timeout=Duration.seconds(30),
+            memory_size=256,
+            log_group=log,
+            environment={
+                "INGRESS": f"{FUNCTION_PREFIX}ingress",
+                "PAUSE_PARAM": f"{PREFIX}/pause",
+                "STATE_MACHINE": self.format_arn(
+                    service="states",
+                    resource="stateMachine",
+                    resource_name=MACHINE_NAME,
+                    arn_format=ArnFormat.COLON_RESOURCE_NAME,
+                ),
+            },
+        )
+        topic.add_subscription(subs.LambdaSubscription(breaker))
+        if alert_email:
+            topic.add_subscription(subs.EmailSubscription(alert_email))
+        budgets.CfnBudget(
+            self,
+            "Budget",
+            budget=budgets.CfnBudget.BudgetDataProperty(
+                budget_type="COST",
+                time_unit="MONTHLY",
+                budget_limit=budgets.CfnBudget.SpendProperty(
+                    amount=5, unit="USD"
+                ),
+            ),
+            notifications_with_subscribers=[
+                _alert(amount, topic.topic_arn) for amount in (1, 5)
+            ],
+        )
+        breaker.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["lambda:PutFunctionConcurrency"],
+                resources=[
+                    self.format_arn(
+                        service="lambda",
+                        resource="function",
+                        resource_name=f"{FUNCTION_PREFIX}ingress",
+                        arn_format=ArnFormat.COLON_RESOURCE_NAME,
+                    )
+                ],
+            )
+        )
+        breaker.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["ssm:GetParameter", "ssm:PutParameter"],
+                resources=[
+                    self.format_arn(
+                        service="ssm",
+                        resource="parameter",
+                        resource_name=f"{PREFIX[1:]}/pause",
+                    )
+                ],
+            )
+        )
+        breaker.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["states:ListExecutions"],
+                resources=[
+                    self.format_arn(
+                        service="states",
+                        resource="stateMachine",
+                        resource_name=MACHINE_NAME,
+                        arn_format=ArnFormat.COLON_RESOURCE_NAME,
+                    )
+                ],
+            )
+        )
+        breaker.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["states:StopExecution"],
+                resources=[
+                    self.format_arn(
+                        service="states",
+                        resource="execution",
+                        resource_name=f"{MACHINE_NAME}:*",
+                        arn_format=ArnFormat.COLON_RESOURCE_NAME,
+                    )
+                ],
+            )
+        )
+        CfnOutput(self, "BudgetTopicArn", value=topic.topic_arn)
 
 
 class ChangeworksStack(Stack):
     """Everything Changeworks runs in your account, destroyed together."""
 
-    def __init__(self, scope: Construct, cid: str, *, code: lambda_.Code,
-                 **kwargs: Any) -> None:
+    def __init__(
+        self, scope: Construct, cid: str, *, code: lambda_.Code, **kwargs: Any
+    ) -> None:
         super().__init__(scope, cid, **kwargs)
         subjects = self.node.try_get_context("oidc_subjects") or []
         if isinstance(subjects, str):
@@ -317,12 +470,11 @@ class ChangeworksStack(Stack):
         if loose:
             raise ValueError(
                 f"oidc_subjects must be exact sub claims, not patterns: "
-                f"{loose} (MJ-1)")
-        alert_email = self.node.try_get_context("alert_email")
+                f"{loose} (MJ-1)"
+            )
         state = State(self, "State")
         pipeline = Pipeline(self, "Pipeline", state=state, code=code)
-        Guard(self, "Guard", state=state, pipeline=pipeline,
-              subjects=list(subjects), alert_email=alert_email)
+        Guard(self, "Guard", pipeline=pipeline, subjects=list(subjects))
         CfnOutput(self, "IngressUrl", value=pipeline.ingress_url.url)
         CfnOutput(self, "HoldoutUrl", value=pipeline.holdout_url.url)
         CfnOutput(self, "TableName", value=state.table.table_name)
