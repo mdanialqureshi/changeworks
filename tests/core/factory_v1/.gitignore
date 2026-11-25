@@ -1,0 +1,20 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Month 4: run folders and secrets
+runs/
+.env
+
+# The factory's memory between commands (from Day 17). Rebuildable.
+state/
+
+# The record of every factory run (from Day 22). It outlives state/.
+history/

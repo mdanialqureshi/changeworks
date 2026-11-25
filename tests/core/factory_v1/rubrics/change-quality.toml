@@ -1,0 +1,15 @@
+# What a good change looks like beyond "the checks pass". A judge
+# answers every question with pass or fail and one sentence.
+id = "change-quality"
+
+[[criteria]]
+id = "tests"
+question = "Would a test fail if the new behavior were removed?"
+
+[[criteria]]
+id = "scope"
+question = "Is every changed line needed for the task?"
+
+[[criteria]]
+id = "docs"
+question = "Do the docs the task asks for say what the code now does?"

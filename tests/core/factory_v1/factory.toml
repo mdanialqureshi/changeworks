@@ -1,0 +1,29 @@
+# The factory: the stages a request passes, and who decides each one.
+kit = "../factory-kit-v1"
+repo = "../triage-practice"     # the repository the factory changes
+
+# by: who does the work. person: at these risk levels a person decides.
+stages = [
+    { name = "intake", by = "code" },
+    { name = "triage", by = "agent" },
+    { name = "spec", by = "agent", person = ["low", "medium", "high"] },
+    { name = "implement", by = "agent" },
+    { name = "verify", by = "code" },
+    { name = "review", by = "agent" },
+    { name = "ship", by = "code", person = ["high"] },
+]
+
+[triage]
+# Words in a request that set a floor under the risk a model reports.
+medium = ["command line", "exit code"]
+high = [".env", "rm -rf", "curl", "sudo"]
+
+[implement]
+max_rounds = 3          # runs of the implementer for one item, at most
+allow_live = false      # true lets --live start live_command, a real agent
+live_command = ""
+
+[autonomy]
+# Merges since the last regret that earn level 2, where medium risk
+# ships on evidence alone. One regret goes back to level 1.
+earn = 2

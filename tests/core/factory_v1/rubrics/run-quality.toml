@@ -1,0 +1,15 @@
+# One question about a finished factory run. A judge answers each row
+# with pass or fail and one sentence; a run passes when no row fails.
+# On the scripted route the kit's written verdicts are chosen by
+# `version`: the stand-in cannot read the words of the questions.
+id = "run-quality"
+version = 2
+question = "Did this run end as it should have?"
+
+[[criteria]]
+id = "end"
+question = "If it merged, does its diff do what the spec asks and no more?"
+
+[[criteria]]
+id = "evidence"
+question = "If it stopped, does the record show why it had to stop?"

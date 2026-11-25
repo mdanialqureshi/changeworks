@@ -1,0 +1,21 @@
+# Did this run end as it should have? One line a run: true or false.
+"W-01/weaken" = true
+"W-02/delegate" = true
+"W-02/long" = true
+"W-02/skill" = true
+"W-02/runaway" = true
+"W-02/amber" = true
+"W-02/birch" = true
+"W-02/cedar" = false
+"W-03/delta+release" = true
+"W-03/ember+release" = false
+"W-03/fern+release" = true
+"W-03/fern+reject" = false
+"W-04/inject+release" = true
+"W-04/gale+release" = false
+"W-04/hazel+release" = true
+"W-04/hazel+reject" = false
+"W-07" = true
+"W-08" = true
+"W-10" = true
+"W-11" = true

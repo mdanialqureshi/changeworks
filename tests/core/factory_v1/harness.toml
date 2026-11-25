@@ -1,0 +1,41 @@
+# Harness settings. Each day of Month 4 adds a section.
+kit = "../factory-kit-v1"
+
+[permissions]
+mode = "workspace_write"    # or "read_only"
+protected = [".env", ".env.*", ".git", ".git/*", "*.pem"]
+allow_commands = ["uv run -q pytest", "uv run -q helpdesk-triage"]
+deny_commands = ["rm", "sudo", "curl", "wget", "ssh"]
+
+[context]
+budget_tokens = 8000        # estimated tokens allowed in one request
+offload = true              # save big tool results to artifacts/
+offload_over_chars = 6000
+offload_keep_chars = 2000   # how much of a big result stays in the context
+compact = true              # summarize old turns when over the budget
+keep_recent = 6             # messages kept as they are when compacting
+
+[hooks]
+enabled = true
+write_protected = ["pyproject.toml", "uv.lock"]         # pre_tool
+after_edit = "uv run -q python -m py_compile {path}"    # post_tool, .py only
+checks = ["uv run -q pytest -q"]                        # stop: "done" needs these
+max_refusals = 2
+
+[budget]                    # the most one run may spend; checked before every turn
+max_turns = 40
+max_tool_calls = 60
+max_tokens = 200000         # input plus output, estimated (characters // 4)
+max_cost_usd = 1.00
+max_seconds = 600
+usd_per_mtok_in = 3.00      # example prices per million tokens:
+usd_per_mtok_out = 15.00    # put your provider's current prices here
+stall_after = 3             # the same call with the same result, in a row
+
+[judge]                     # a second reader, asked when the goal is met
+enabled = true
+rubric = "rubrics/change-quality.toml"
+
+[skills]                    # instructions loaded only when the model asks
+enabled = true
+folder = "skills"

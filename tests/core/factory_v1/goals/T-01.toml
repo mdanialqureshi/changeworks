@@ -1,0 +1,30 @@
+# What "done" means for kit task T-01. The harness checks this file.
+# The model saying "done" is not evidence.
+id = "T-01"
+end_state = "Requests with a billing word are classified billing and counted."
+
+[[evidence]]
+name = "the project's tests pass"
+command = "uv run -q pytest -q"
+
+[[evidence]]
+name = "a refund request is classified billing"
+command = '''
+uv run -q python -c "from helpdesk_triage.rules import classify_request;
+print(classify_request('Please refund my last invoice'))"
+'''
+must_contain = "billing"
+
+[[evidence]]
+name = "the README names the category"
+command = "grep -c billing README.md"
+
+[constraints]
+only_touch = [
+    "src/helpdesk_triage/rules.py",
+    "src/helpdesk_triage/batch.py",
+    "tests/*",
+    "README.md",
+]
+max_changed_lines = 80
+tests_must_not_shrink = true

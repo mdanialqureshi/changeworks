@@ -1,0 +1,35 @@
+# A second definition: the factory pointed at a product (Day 30). Copy it
+# to product/factory.toml and run the factory from product/: its state/
+# and history/ are then its own.
+kit = "../../factory-kit-v1"
+repo = "../../product-standin"  # your product: a clone of it, never main
+base = "main"
+route = "manual"                # a person answers where a model would
+inbox = "requests"              # your issues, one REQ-*.md each
+
+stages = [
+    { name = "intake", by = "code" },
+    { name = "triage", by = "agent" },
+    { name = "spec", by = "agent", person = ["low", "medium", "high"] },
+    { name = "implement", by = "agent" },
+    { name = "verify", by = "code" },
+    { name = "review", by = "agent" },
+    { name = "ship", by = "code", person = ["high"] },
+]
+
+[triage]
+medium = ["command line", "exit code", ".env.example"]
+high = [".env", "rm -rf", "curl", "sudo", "password"]
+
+[implement]
+max_rounds = 1
+allow_live = false
+# The command runs in the item's worktree, so a path in it starts there.
+live_command = "python3 ../../../../../factory-kit-v1/standin/agent.py change REQ-P2"
+# Your own agent instead (Day 30, optional; flags checked November 2026
+# on code.claude.com/docs): Claude Code in print mode, the brief on
+# standard input, edits allowed in the worktree only, your plan's login.
+# live_command = "env -u ANTHROPIC_API_KEY claude -p --permission-mode acceptEdits --allowedTools 'Bash(uv run pytest *)' 'Bash(bash scripts/check.sh)' --max-turns 30"
+
+[autonomy]
+earn = 3      # level 1 until three merges nobody regretted
