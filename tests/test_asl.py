@@ -7,6 +7,7 @@ import pytest
 
 from changeworks.pipeline.asl import (
     GATE_TIMEOUT,
+    MAX_DRAFTS,
     MAX_ROUNDS,
     ROLES,
     RUN_TIMEOUT,
@@ -74,9 +75,10 @@ def test_every_waiting_task_has_a_timeout_and_catches_it():
     assert {
         "Gate1",
         "Gate2",
+        "Triage",
+        "Draft",
         "Implement",
         "Verify",
-        "Review",
         "CiWait",
         "WaitInfo",
     } <= set(waits)
@@ -89,6 +91,50 @@ def test_every_waiting_task_has_a_timeout_and_catches_it():
     assert S["Gate1"]["TimeoutSeconds"] == GATE_TIMEOUT
     assert S["Gate2"]["TimeoutSeconds"] == GATE_TIMEOUT
     assert S["Implement"]["TimeoutSeconds"] == RUN_TIMEOUT > 35 * 60
+    # the review decision reads stored output: it never waits
+    assert "Review" not in waits
+
+
+RUNS = ("Triage", "Draft", "Implement", "Verify")
+
+
+def test_every_run_is_stored_at_once_and_a_lost_run_fails():
+    for run in RUNS:
+        wait = S[run]
+        assert wait["Parameters"]["FunctionName"] == ARNS["dispatch"]
+        assert wait["Next"] == f"Store{run}"
+        assert wait["Catch"][0]["Next"] == "RunLost"
+        store = S[f"Store{run}"]
+        assert store["Parameters"]["FunctionName"] == ARNS["store"]
+        assert store["Parameters"]["Payload"]["callback.$"] == "$.last"
+        # the stored result replaces the callback in the state
+        assert store["ResultPath"] == "$.last"
+        assert set(store["ResultSelector"]) == {"outcome.$", "data.$"}
+    assert S["StoreTriage"]["Next"] == "Intake"
+    assert S["StoreDraft"]["Next"] == "Spec"
+    assert S["RunLost"]["Result"] == "failed"
+    # only a store step ever sees a callback
+    for name, state in S.items():
+        payload = state.get("Parameters", {}).get("Payload", {})
+        if "callback.$" in payload:
+            assert name.startswith("Store"), name
+
+
+def test_model_stages_think_then_decide():
+    triaged = {c["StringEquals"]: c["Next"] for c in S["Triaged"]["Choices"]}
+    assert triaged["think"] == "Triage"
+    assert S["Triage"]["Parameters"]["Payload"]["stage"] == "triage"
+    assert S["Draft"]["Parameters"]["Payload"]["stage"] == "draft"
+
+
+def test_redrafts_are_bounded():
+    gate1 = {c["StringEquals"]: c["Next"] for c in S["Gate1Said"]["Choices"]}
+    assert gate1["redraft"] == "CountDraft"
+    choice = S["CountDraft"]["Choices"][0]
+    assert choice["Variable"] == "$.drafts"
+    assert choice["NumericGreaterThanEquals"] == MAX_DRAFTS
+    assert choice["Next"] == "NeedsHuman"
+    assert S["NextDraft"]["Next"] == "Spec"
 
 
 def test_the_state_carries_keys_never_bodies():
@@ -146,7 +192,7 @@ def test_merge_only_after_the_tree_check_and_a_gate_or_earned_route():
 
 def test_a_paused_spec_stops_as_paused_before_gate_one():
     specced = {c["StringEquals"]: c["Next"] for c in S["Specced"]["Choices"]}
-    assert specced == {"ok": "Gate1", "paused": "Paused"}
+    assert specced == {"ok": "Gate1", "think": "Draft", "paused": "Paused"}
     assert S["Spec"]["Next"] == "Specced"
 
 

@@ -6,8 +6,19 @@ GitHub Actions runs are `.waitForTaskToken` tasks, so the execution sleeps
 for free until a person or a job calls back.
 
 The state carries keys only (repo, issue, item and run IDs, counters).
-Patches, reports and evidence live in the table (`RUN#`), written by a
-Lambda, never in the execution's input or output (§2.1, MN-1).
+Patches, reports and evidence live in the table (`RUN#`), never in the
+execution's input or output (§2.1, MN-1). A job's callback necessarily
+arrives as a task's output, so every run wait is followed at once by
+`store`, which writes the callback to `RUN#` and replaces it in the state
+with its outcome: the payload lives in the state for one transition.
+
+Model stages (triage, the spec draft) are "think" runs: `intake` and
+`spec` answer `think` when they need the model, `dispatch` starts a
+tool-less, checkout-free `claude -p` job on the plan route (or calls the
+API itself on the api route and calls back at once), `store` keeps the
+raw output, and the stage runs again to decide on it (§2.1 "Lambda
+stages", §2.4 "Injection"). The raw output is keyed by `asked` and
+`drafts`, so new information or a redraft always asks the model again.
 
 `definition(arns)` returns the definition as a dict. The CDK stack turns
 it into JSON; tests read the dict directly, so the rules below are checked
@@ -34,15 +45,17 @@ RUN_TIMEOUT = 40 * 60  # an Actions run: the job stops itself at 35
 CI_TIMEOUT = 2 * 3600  # repo CI on the draft PR
 MAX_ROUNDS = 2  # §3: CI rounds per item
 MAX_THROTTLES = 6  # reruns after plan limits before needs_human
+MAX_DRAFTS = 3  # spec re-drafts (issue edits) before needs_human
 
 #: The Lambdas the definition calls, by role. The stack fills in ARNs.
 ROLES = (
-    "intake",  # rules, policy from the default branch, triage
+    "intake",  # rules, policy from the default branch, triage decision
     "ledger",  # reserve and settle (§2.2 step 3)
-    "spec",  # writes and posts the spec with its hash
+    "spec",  # checks, stores and posts the drafted spec with its hash
     "gate",  # stores a gate's task token in the table, posts the ask
-    "dispatch",  # starts an Actions run with its task token
-    "review",  # tool-less review job (dispatched like a run)
+    "dispatch",  # starts an Actions run (or an API call) with its token
+    "store",  # writes a callback's report to RUN#, returns keys only
+    "review",  # reads the tool-less review the verify run returned
     "publish",  # pushes the stored patch, tree check, draft PR
     "merge",  # merges the verified head, or says the base moved
     "record",  # settles the ledger, writes the run, emits metrics
@@ -117,6 +130,8 @@ def _keys(stage: str) -> dict[str, Any]:
         "item.$": "$.item",
         "round.$": "$.round",
         "attempt.$": "$.attempt",
+        "asked.$": "$.asked",
+        "drafts.$": "$.drafts",
     }
 
 
@@ -156,6 +171,7 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
                 "attempt": 1,
                 "throttles": 0,
                 "asked": 0,
+                "drafts": 0,
             },
             "Next": "Intake",
         },
@@ -166,10 +182,13 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
             {
                 "accept": "Reserve",
                 "needs_info": "AskedBefore",
+                "think": "Triage",
                 "paused": "Paused",
             },
             "Rejected",
         ),
+        # the triage model call: a think run, then intake decides on it
+        **_run("Triage", "triage", arns, after="Intake"),
         "AskedBefore": {
             "Type": "Choice",
             "Choices": [
@@ -205,7 +224,12 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
         # §2.2 step 4: spec, then Gate 1
         "Spec": _task("spec", arns, _keys("spec"), "Specced"),
         # the kill switch is checked before the spec's model call
-        "Specced": _choice(out, {"ok": "Gate1", "paused": "Paused"}, "Failed"),
+        "Specced": _choice(
+            out,
+            {"ok": "Gate1", "think": "Draft", "paused": "Paused"},
+            "Failed",
+        ),
+        **_run("Draft", "draft", arns, after="Spec"),
         "Gate1": _task(
             "gate",
             arns,
@@ -215,18 +239,29 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
             timeout=GATE_TIMEOUT,
         ),
         "Gate1Said": _choice(
-            out, {"approved": "Implement", "redraft": "Spec"}, "Refused"
+            out, {"approved": "Implement", "redraft": "CountDraft"}, "Refused"
         ),
+        # an issue edit or a re-draft asks the model again, a bounded
+        # number of times (each draft is a model call)
+        "CountDraft": {
+            "Type": "Choice",
+            "Choices": [
+                {
+                    "Variable": "$.drafts",
+                    "NumericGreaterThanEquals": MAX_DRAFTS,
+                    "Next": "NeedsHuman",
+                }
+            ],
+            "Default": "NextDraft",
+        },
+        "NextDraft": {
+            "Type": "Pass",
+            "Parameters": _carry(drafts="States.MathAdd($.drafts, 1)"),
+            "Next": "Spec",
+        },
         "Refused": _stop("refused_at_gate1"),
         # §2.2 steps 5–6: implement as an Actions run
-        "Implement": _task(
-            "dispatch",
-            arns,
-            _keys("implement"),
-            "Implemented",
-            wait=True,
-            timeout=RUN_TIMEOUT,
-        ),
+        **_run("Implement", "implement", arns, after="Implemented"),
         "Implemented": _choice(
             out,
             {
@@ -252,7 +287,7 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
             "Parameters": _carry(
                 throttles="States.MathAdd($.throttles, 1)",
                 attempt="States.MathAdd($.attempt, 1)",
-                wait="$.last.wait_seconds",
+                wait="$.last.data.wait_seconds",
             ),
             "Next": "WaitForReset",
         },
@@ -270,24 +305,11 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
             "Next": "Record",
         },
         # §2.2 step 7: offline verify with holdouts
-        "Verify": _task(
-            "dispatch",
-            arns,
-            _keys("verify"),
-            "Verified",
-            wait=True,
-            timeout=RUN_TIMEOUT,
-        ),
+        # (the verify run also runs the tool-less review job, §2.1)
+        **_run("Verify", "verify", arns, after="Verified"),
         "Verified": _choice(out, {"pass": "Review"}, "AnotherRound"),
-        # §2.2 step 8: tool-less review
-        "Review": _task(
-            "review",
-            arns,
-            _keys("review"),
-            "Reviewed",
-            wait=True,
-            timeout=RUN_TIMEOUT,
-        ),
+        # §2.2 step 8: decide on the review the verify run returned
+        "Review": _task("review", arns, _keys("review"), "Reviewed"),
         "Reviewed": _choice(
             out, {"pass": "Publish", "blocking": "AnotherRound"}, "NeedsHuman"
         ),
@@ -373,6 +395,8 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
         "NeedsHuman": _stop("needs_human"),
         "Paused": _stop("paused"),
         "TimedOut": _stop("approval_timeout"),
+        # an Actions run that never called back (the job stops at 35 min)
+        "RunLost": _stop("failed"),
         "Failed": _stop("failed"),
         "Record": {
             "Type": "Task",
@@ -406,6 +430,33 @@ def definition(arns: dict[str, str]) -> dict[str, Any]:
     }
 
 
+def _run(
+    name: str, stage: str, arns: dict[str, str], *, after: str
+) -> dict[str, Any]:
+    """An Actions run (or API call) and the `store` that follows it.
+
+    `<name>` dispatches with a task token and sleeps; `Store<name>`
+    writes the callback to `RUN#` and leaves only its outcome in the
+    state. A run that never calls back ends the item as `failed`.
+    """
+    wait = _task(
+        "dispatch",
+        arns,
+        _keys(stage),
+        f"Store{name}",
+        wait=True,
+        timeout=RUN_TIMEOUT,
+    )
+    wait["Catch"][0]["Next"] = "RunLost"
+    store = _task(
+        "store",
+        arns,
+        {**_keys(stage), "callback.$": "$.last"},
+        after,
+    )
+    return {name: wait, f"Store{name}": store}
+
+
 def _carry(**changes: str) -> dict[str, Any]:
     """Keep the counters, applying `changes` (intrinsics or paths)."""
     keep = {
@@ -414,6 +465,7 @@ def _carry(**changes: str) -> dict[str, Any]:
         "attempt": "$.attempt",
         "throttles": "$.throttles",
         "asked": "$.asked",
+        "drafts": "$.drafts",
     }
     keep.update(changes)
     return {f"{key}.$": value for key, value in keep.items()}

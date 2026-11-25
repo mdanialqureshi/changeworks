@@ -165,6 +165,14 @@ def test_secrets_are_readable_only_by_the_functions_that_need_them(t):
     assert readers == {"webhook-secret", "app-key", "api-key"}
     assert "breaker" not in SECRET_READERS
     assert "holdout" not in SECRET_READERS
+    # the function that keeps a job's output holds no secret
+    assert "store" not in SECRET_READERS
+    assert "review" not in SECRET_READERS
+    # only the function that makes the api-route model call has the key
+    api = {
+        role for role, names in SECRET_READERS.items() if "api-key" in names
+    }
+    assert api == {"dispatch"}
 
 
 def test_budget_alerts_at_one_and_five_dollars_reach_the_breaker(g):

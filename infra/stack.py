@@ -87,11 +87,12 @@ ARCH = lambda_.Architecture.ARM_64
 #: Which functions may read which secret (§2.4 "Credentials").
 SECRET_READERS = {
     "ingress": ("webhook-secret",),
-    "intake": ("app-key", "api-key"),  # triage is a model stage
-    "spec": ("app-key", "api-key"),
-    "review": ("app-key",),  # dispatches the tool-less review job
+    "intake": ("app-key",),  # rules and the decision; the model is a run
+    "spec": ("app-key",),  # checks and posts the draft a run returned
     "gate": ("app-key",),  # posts the ask, reads approvals
-    "dispatch": ("app-key",),  # starts Actions runs; never runs a model
+    # starts Actions runs; on the api route it also makes the model call
+    "dispatch": ("app-key", "api-key"),
+    # store and review read and write the table only: no secret at all
     "publish": ("app-key",),
     "merge": ("app-key",),
     "monitor": ("app-key",),
