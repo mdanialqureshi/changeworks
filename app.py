@@ -16,20 +16,20 @@ BUNDLE = Path(__file__).parent / "build" / "lambda"
 app = cdk.App()
 if not BUNDLE.is_dir():
     raise SystemExit("no Lambda bundle: run `make bundle` first")
-code = lambda_.Code.from_asset(str(BUNDLE))
 env = cdk.Environment(region="us-east-1")
 # deployed first and alone (owner step B): `make deploy-guard`
 GuardStack(
     app,
     "ChangeworksGuard",
-    code=code,
+    # one Code per stack: CDK refuses an asset shared between stacks
+    code=lambda_.Code.from_asset(str(BUNDLE)),
     env=env,
     description="Changeworks: Budget alerts and the breaker",
 )
 ChangeworksStack(
     app,
     "Changeworks",
-    code=code,
+    code=lambda_.Code.from_asset(str(BUNDLE)),
     env=env,
     description="Changeworks: issues to verified pull requests",
 )
