@@ -10,7 +10,7 @@ DESIGN §8 lists the cloud-only checks. This file adds what the local build coul
 |---|---|---|---|
 | 7.1 | The stack creates in a real account | `Changeworks` `CREATE_COMPLETE`: 14 Lambdas, state machine `changeworks-item`, the table, 4 SSM parameters, dashboard and 5 alarms, two Function URLs | passed 26 Nov 2026 |
 | 7.2 | A guard redeploy keeps the email subscriptions when `alert_email` is passed | `cdk diff` without it showed both subscriptions as `destroy`; with it, only the breaker's code changed | passed 26 Nov 2026 |
-| 7.3 | The public URLs refuse what they must before the App exists | holdout: a GET returns 405 `{"error":"POST only"}`. ingress: an unsigned POST returns **502**, because the handler raises `ConfigError: secret 'webhook-secret' is not set` before it checks the signature. It fails closed, but a 503 "not configured" would read better (follow-up R6) | passed (fails closed) |
+| 7.3 | The public URLs refuse what they must before the App exists | holdout: a GET returns 405 `{"error":"POST only"}`. ingress: an unsigned POST first returned **502** (`ConfigError: secret 'webhook-secret' is not set`, raised before the signature check). Fixed in 92eec15 and redeployed: it now returns **503** `{"action": "refused", "reason": "not configured"}` | passed 26 Nov 2026 |
 
 Also settled on 26 Nov 2026: **3.1** (below) and **4.2**; **4.3** partly (`status: nothing in flight`).
 
