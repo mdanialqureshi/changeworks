@@ -148,9 +148,30 @@ def _profile(env: Mapping[str, str]) -> tuple[str, str | None]:
     return "default", None
 
 
+class MissingProfile:
+    """Stands in for a boto3 session when the named profile doesn't exist.
+
+    ``boto3.Session`` raises ``ProfileNotFound`` before any check could
+    run; with this, every AWS row fails with that error instead of the
+    whole command ending in a traceback.
+    """
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def client(self, *_args: Any, **_kwargs: Any) -> Any:
+        raise self.error
+
+
 def check_profile(session: Any, env: Mapping[str, str]) -> Check:
     name, var = _profile(env)
     shown = f"{name} (from {var})" if var else "default (AWS_PROFILE is unset)"
+    if isinstance(session, MissingProfile):
+        return Check(
+            "aws profile",
+            False,
+            f"{shown}: no such profile in your AWS config: {ROOT_FIX}",
+        )
     try:
         arn = session.client("sts").get_caller_identity()["Arn"]
     except Exception:  # noqa: BLE001 - the session row prints the error

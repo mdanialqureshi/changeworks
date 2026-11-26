@@ -159,7 +159,14 @@ def run(event: Mapping[str, Any], deps: Deps) -> dict[str, Any]:
     }
     body = _body(event)
     signature = headers.get("x-hub-signature-256")
-    if not verify_signature(deps.secret(), body, signature):
+    try:
+        secret = deps.secret()
+    except common.ConfigError as exc:
+        # Before the App exists there is no webhook secret: refuse every
+        # request (fail closed) with a clear 503, not a crash and a 502.
+        common.log("ingress_not_configured", error=str(exc))
+        return respond(Result("refused", "not configured", 503))
+    if not verify_signature(secret, body, signature):
         return respond(Result("refused", "bad signature", 401))
     try:
         delivery = Delivery.from_headers(headers)

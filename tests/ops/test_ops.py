@@ -532,6 +532,22 @@ def test_a_profile_that_is_not_signed_in_fails():
     assert "`aws login --profile changeworks`" in check.detail
 
 
+def test_a_profile_that_does_not_exist_fails_without_a_traceback():
+    from botocore.exceptions import ProfileNotFound
+
+    missing = doc.MissingProfile(ProfileNotFound(profile="changewroks"))
+    env = {"AWS_PROFILE": "changewroks"}
+    check = doc.check_profile(missing, env)
+    assert not check.ok
+    assert check.detail == (
+        "changewroks (from AWS_PROFILE): no such profile in your AWS "
+        f"config: {doc.ROOT_FIX}"
+    )
+    rows = {c.name: c for c in doc.check_no_long_lived_keys(missing, env)}
+    assert not rows["aws session"].ok
+    assert "changewroks" in rows["aws session"].detail
+
+
 def budget_world(thresholds: list[float]) -> FakeSession:
     return FakeSession(
         {

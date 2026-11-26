@@ -25,8 +25,14 @@ ROOT = Path.cwd()
 
 def _session() -> Any:
     import boto3
+    from botocore.exceptions import ProfileNotFound
 
-    return boto3.Session(region_name=REGION)
+    try:
+        return boto3.Session(region_name=REGION)
+    except ProfileNotFound as exc:
+        from changeworks.ops.doctor import MissingProfile
+
+        return MissingProfile(exc)
 
 
 def _run_capture(argv: Sequence[str]) -> tuple[int, str]:
@@ -541,8 +547,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    from botocore.exceptions import ProfileNotFound
+
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except ProfileNotFound as exc:
+        from changeworks.ops.doctor import ROOT_FIX
+
+        print(f"error: {exc}: {ROOT_FIX}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

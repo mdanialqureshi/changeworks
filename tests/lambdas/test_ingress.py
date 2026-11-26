@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from typing import Any
 
@@ -10,7 +11,7 @@ import pytest
 from lambdakit import REGION, TOKEN, FakeSfn, create_table, params, sign
 from moto import mock_aws
 
-from changeworks.lambdas import ingress
+from changeworks.lambdas import common, ingress
 from changeworks.lambdas.gate import ci_sk
 from changeworks.stages import COUNTER, SPEC, approval_sk, token_sk
 from changeworks.state.dynamo import DynamoTable
@@ -161,6 +162,34 @@ def test_bad_signature_is_401_before_anything() -> None:
     assert status == 401
     assert table._items == {}
     assert "maintainer" not in json.dumps(body)
+
+
+def test_no_webhook_secret_yet_is_503_before_anything(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Before the App exists, SSM has no webhook secret: fail closed, clearly
+    table = Table()
+    d = Deliveries(table)
+
+    def missing() -> bytes:
+        raise common.ConfigError("secret 'webhook-secret' is not set")
+
+    deps = dataclasses.replace(d.deps(), secret=missing)
+    body = json.dumps(labelled()).encode()
+    event = {
+        "requestContext": {"http": {"method": "POST"}},
+        "headers": {
+            "X-GitHub-Event": "issues",
+            "X-GitHub-Delivery": "d-1",
+            "X-Hub-Signature-256": sign(SECRET, body),
+        },
+        "body": body.decode(),
+    }
+    response = ingress.run(event, deps)
+    assert response["statusCode"] == 503
+    assert "not configured" in response["body"]
+    assert table._items == {}
+    assert "ingress_not_configured" in capsys.readouterr().out
 
 
 def test_missing_headers_and_bad_bodies_are_400() -> None:

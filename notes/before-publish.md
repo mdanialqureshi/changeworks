@@ -26,4 +26,4 @@ The owner decides when the repo is shared. It is not shared with the classroom u
 - Remove the "Status: reference build in progress" note once results are in.
 - No placeholder (`__FACTORY_OWNER__` and the like) is left outside `templates/`.
 - Nothing from the private bench (`quillstack-bench`: task list, scorers, reference patches) is in this repo.
-- R6: before the App exists, an unsigned POST to the ingress URL returns 502 (`ConfigError: secret 'webhook-secret' is not set`, raised before the signature check). It fails closed; return 503 `{"error":"not configured"}` instead, with a test, and say so in the lesson that deploys the stack (build test 7.3).
+- ~~R6~~ done 26 Nov: before the App exists, an unsigned POST to the ingress URL returned 502 (`ConfigError: secret 'webhook-secret' is not set`, raised before the signature check). It now returns 503 `not configured` (test `test_no_webhook_secret_yet_is_503_before_anything`); the lesson that deploys the stack must say so (build test 7.3). Redeploy to take effect.

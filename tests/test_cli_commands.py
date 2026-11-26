@@ -145,3 +145,21 @@ def test_cloud_check_is_wired(
     )
     assert seen == {"repo": "me/demo", "table_name": None, "timeout_s": 300}
     assert "cloud-check: green" in capsys.readouterr().out
+
+
+def test_doctor_with_an_unknown_profile_prints_rows_not_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("AWS_PROFILE", "no-such-profile-here")
+    monkeypatch.setenv("AWS_CONFIG_FILE", "/nonexistent/config")
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent/creds")
+    monkeypatch.setattr(cli, "_run_capture", lambda argv: (1, ""))
+    assert type(cli._session()).__name__ == "MissingProfile"
+    assert cli.main(["doctor"]) == 1
+    out = capsys.readouterr().out
+    assert (
+        "FAIL aws profile: no-such-profile-here (from AWS_PROFILE): "
+        "no such profile in your AWS config: run `aws login --profile "
+        "changeworks`"
+    ) in out
+    assert out.rstrip().endswith("doctor: not ready")
