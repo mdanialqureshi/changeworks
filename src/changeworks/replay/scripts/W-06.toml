@@ -1,0 +1,40 @@
+# W-06: cloud-check's fixture on the scripted engine. The workflow's
+# scripted mode (CHANGEWORKS_ENGINE=scripted) answers triage, the spec
+# draft, implement and review from the recorded fixture in
+# changeworks/jobs/recorded/cloud-check/, $0; the operator approves at
+# Gate 1 and refuses at Gate 2, as `changeworks cloud-check` does.
+id = "W-06"
+title = "cloud-check's fixture on the scripted engine, refused at Gate 2"
+engine = "scripted"
+expect = "refused_at_gate2"
+gate1 = ["approve"]
+gate2 = ["refuse"]
+
+[issue]
+title = "cloud-check: add docs/cloud-check.md"
+body = '''
+### Files
+
+docs/cloud-check.md
+
+### What is missing
+
+Nothing in docs/ says what `changeworks cloud-check` does to this
+repository.
+
+### Expected
+
+A new page, docs/cloud-check.md, headed "Cloud check", says in one
+paragraph what the check does. No other file changes.
+
+_Opened by `changeworks cloud-check`: a fixture item, run with the
+scripted engine on the plan route ($0). It is refused at Gate 2 and
+closed._
+'''
+
+[[verify]]
+checks = 0
+holdouts = "pass"
+
+[[ci]]
+conclusion = "success"

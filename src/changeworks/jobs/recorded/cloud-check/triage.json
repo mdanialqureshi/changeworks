@@ -1,0 +1,12 @@
+{
+  "status": "done",
+  "final_text": "recorded cloud-check triage",
+  "structured_output": {
+    "verdict": "accept",
+    "task_class": "docs",
+    "risk": "low",
+    "refusal": null,
+    "summary": "Add docs/cloud-check.md: one page saying what cloud-check does.",
+    "questions": []
+  }
+}

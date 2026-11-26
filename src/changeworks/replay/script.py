@@ -29,6 +29,13 @@ Rules decided here (the design is silent):
   readiness L3, in the template's ``factory.toml`` shape) with the
   script's ``files`` laid over it; an empty string deletes a file.
 - **Holdouts** are :data:`HOLDOUTS`, seeded for every base.
+- **Engine.** ``engine = "claude-code"`` (the default) plays the live
+  workflow: the script's answers stand in for Claude Code. ``engine =
+  "scripted"`` plays the workflow's scripted mode (cloud-check): think,
+  implement and review run :mod:`changeworks.jobs.scripted` itself,
+  which answers from the recorded cloud-check fixture, so the script
+  lists no ``triage``, ``draft``, ``implement`` or ``review`` answers
+  (any it lists are refused) and its issue must be the fixture's.
 """
 
 from __future__ import annotations
@@ -37,7 +44,7 @@ import tomllib
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SCRIPTS = Path(__file__).resolve().parent / "scripts"
 
@@ -87,6 +94,7 @@ class Script(_Strict):
 
     id: str = Field(pattern=r"^W-[0-9]{2}$")
     title: str
+    engine: Literal["claude-code", "scripted"] = "claude-code"
     expect: str  # the stop reason the run must end with
     refusal: str | None = None  # and the refusal code, if any
     issue: IssueText
@@ -100,6 +108,21 @@ class Script(_Strict):
     gate1: list[Gate1] = Field(default_factory=list)
     ci: list[CiResult] = Field(default_factory=list)
     gate2: list[Gate2] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _scripted_answers(self) -> Script:
+        if self.engine == "scripted":
+            listed = [
+                name
+                for name in ("triage", "draft", "implement", "review")
+                if getattr(self, name)
+            ]
+            if listed:
+                raise ValueError(
+                    "a scripted-engine script takes its model answers from "
+                    f"the recorded fixture, not {listed}"
+                )
+        return self
 
     def base_files(self) -> dict[str, str]:
         files = {**BASE_FILES, **self.files}

@@ -12,7 +12,8 @@ them, and calls ``SendTaskSuccess`` (a typed result) or
   ``think``), ``ITEM``, ``RUN_ID``, ``RUN_ATTEMPT``, and the upstream
   job results ``PREPARE_RESULT``, ``IMPLEMENT_RESULT``,
   ``VERIFY_RESULT``, ``REVIEW_RESULT``, ``THINK_RESULT`` (``success``,
-  ``failure``, ``cancelled``, ``skipped``);
+  ``failure``, ``cancelled``, ``skipped``), and ``ENGINE``
+  (``claude-code`` | ``scripted``: which mode the model steps ran);
 * ``DIR/cw-report-<name>/`` for each downloaded artifact: ``inputs``
   (``spec.md``, ``spec.sha256``, ``readiness.json``), ``implement``
   (``changes.patch``, ``claude.json``), ``verify`` (``evidence.json``,
@@ -57,6 +58,16 @@ Rules decided where the design is silent:
   model's structured output, re-serialised as compact JSON (``raw``, at
   most 64,000 bytes) and Claude Code's metadata. It carries no spec
   hash: the stage that asked checks the raw output itself.
+* **Every output names its engine** (``engine``, a closed set:
+  ``claude-code`` or ``scripted``; a think callback may also be
+  ``api``, dispatch's own call). It comes from ``ENGINE`` (unset is
+  ``claude-code``: a template from before scripted mode cannot run the
+  scripted engine) and must agree with the stage's own result file:
+  the scripted job writes ``"engine": "scripted"`` there and Claude
+  Code writes no ``engine`` key, so a disagreement (the variable read
+  differently by two jobs of one run, say) fails the stage
+  (``engine_mismatch``) rather than mislabel it. ``engine`` is kept in
+  the Claude Code metadata too.
 * The ``*Callback`` models below are the typed outputs, one per stage
   (implement, verify, think). The ``store`` Lambda validates every
   callback against its stage's model before writing anything (§2.1
@@ -95,10 +106,14 @@ CLAUDE_KEYS = (
     "modelUsage",
     "session_id",
     "api_error_status",
+    "engine",
 )
 SCHEMA = "changeworks.report/1"
 THINK_MAX_BYTES = 64_000
 STAGES = ("implement", "verify", "think")
+#: The engines a GitHub Actions run can report (the workflow's two modes).
+ENGINES = ("claude-code", "scripted")
+DEFAULT_ENGINE = "claude-code"
 
 
 class StepFunctions(Protocol):
@@ -191,7 +206,41 @@ def _base_keys(stage: str, env: Mapping[str, str]) -> dict[str, Any]:
         "item": require_env(env, "ITEM"),
         "run_id": env.get("RUN_ID", ""),
         "run_attempt": env.get("RUN_ATTEMPT", ""),
+        "engine": engine_of(env),
     }
+
+
+def engine_of(env: Mapping[str, str]) -> str:
+    """The engine the workflow says its model steps ran (``ENGINE``).
+
+    Unset is ``claude-code`` (a template from before scripted mode);
+    anything outside :data:`ENGINES` fails the stage.
+    """
+    engine = env.get("ENGINE") or DEFAULT_ENGINE
+    if engine not in ENGINES:
+        raise StageFailed("bad_engine", f"unknown engine {engine[:40]!r}")
+    return engine
+
+
+def check_engine(
+    env: Mapping[str, str], claude: Mapping[str, Any] | None
+) -> None:
+    """The stage's own result must agree with ``ENGINE``.
+
+    The scripted job writes ``"engine": "scripted"`` into its result;
+    Claude Code writes no ``engine`` key. A result that says otherwise
+    than the workflow fails the stage, so a run is never labelled with
+    an engine that did not produce its output.
+    """
+    if not claude or claude.get("unreadable"):
+        return
+    said = claude.get("engine") or DEFAULT_ENGINE
+    if said != engine_of(env):
+        raise StageFailed(
+            "engine_mismatch",
+            f"the result says {str(said)[:40]!r}, the workflow "
+            f"{engine_of(env)!r}",
+        )
 
 
 #: Provider errors that end the run as a result (MJ-6), not a failure.
@@ -213,6 +262,7 @@ def provider_stop(claude: Mapping[str, Any] | None) -> str | None:
 def build_implement(root: Path, env: Mapping[str, str]) -> dict[str, Any]:
     """The implement run's output, or StageFailed."""
     claude = claude_summary(root / "cw-report-implement" / "claude.json")
+    check_engine(env, claude)
     stop = None
     if env.get("PREPARE_RESULT") == "success":
         stop = provider_stop(claude)
@@ -269,6 +319,7 @@ def build_verify(root: Path, env: Mapping[str, str]) -> dict[str, Any]:
     review = None
     if evidence["decision"] == "pass":
         claude = claude_summary(root / "cw-report-review" / "review.json")
+        check_engine(env, claude)
         if env.get("REVIEW_RESULT") != "success":
             result = env.get("REVIEW_RESULT") or "unknown"
             raise StageFailed(
@@ -294,6 +345,7 @@ def build_verify(root: Path, env: Mapping[str, str]) -> dict[str, Any]:
 def build_think(root: Path, env: Mapping[str, str]) -> dict[str, Any]:
     """A think run's output (the raw structured output), or StageFailed."""
     claude = claude_summary(root / "cw-report-think" / "think.json")
+    check_engine(env, claude)
     result = env.get("THINK_RESULT", "")
     if result != "success":
         raise StageFailed(
@@ -332,6 +384,8 @@ class _Callback(_Out):
     item: str
     run_id: str = Field(default="", max_length=40)
     run_attempt: str = Field(default="", max_length=10)
+    # absent in a callback from a template older than scripted mode
+    engine: Literal["claude-code", "scripted"] = DEFAULT_ENGINE
 
     @model_validator(mode="after")
     def _item(self) -> _Callback:
@@ -426,6 +480,8 @@ class ThinkCallback(_Callback):
     call on the api route)."""
 
     stage: Literal["think"]
+    # "api": dispatch's own model call on the api route (no Actions run)
+    engine: Literal["claude-code", "scripted", "api"] = DEFAULT_ENGINE
     record: ThinkRecord
 
 

@@ -18,6 +18,7 @@ import boto3
 import pytest
 from moto import mock_aws
 
+from changeworks.jobs import scripted
 from changeworks.ops import cloudcheck as cc
 from changeworks.state.dynamo import DynamoTable
 
@@ -121,6 +122,7 @@ class PlayedSfn:
             "stop": "refused_at_gate2",
             "paid_usd": Decimal(0),
             "billing_modes": ["subscription"],
+            "engines": ["scripted"],
         }
         self.running = running or []
         self.arn = f"arn:aws:states:{REGION}:123:execution:m:{EXECUTION}"
@@ -341,6 +343,33 @@ def test_a_money_or_stop_problem_in_the_record_fails(aws):
     assert "not refused_at_gate2" in text
     assert "paid_usd is 0.04" in text
     assert "not subscription" in text
+    assert "not ['scripted']" in text  # no engines recorded at all
+
+
+def test_a_live_engine_in_the_record_fails_even_at_zero_cost(aws):
+    # on the plan route Claude Code is also $0: only the engine shows
+    # that the workflow ignored CHANGEWORKS_ENGINE
+    gh = FakeOperator()
+    record = {
+        "stop": "refused_at_gate2",
+        "paid_usd": Decimal(0),
+        "billing_modes": ["subscription"],
+        "engines": ["claude-code"],
+    }
+    result = check(PlayedSfn(gh, aws, record=record), gh)
+    assert not result.ok
+    assert "engines ['claude-code'], not ['scripted']" in result.summary()
+
+
+def test_the_fixture_issue_matches_the_recorded_answers() -> None:
+    # the scripted job replays only this issue; its recorded spec names
+    # the one file the issue asks for
+    draft = json.loads(
+        scripted.recorded(scripted.DRAFT).read_text(encoding="utf-8")
+    )["structured_output"]
+    assert draft["only_touch"] == ["docs/cloud-check.md"]
+    assert "docs/cloud-check.md" in cc.FIXTURE_TITLE
+    assert "### Files\n\ndocs/cloud-check.md\n" in cc.FIXTURE_BODY
 
 
 def test_a_skipped_stage_is_named(aws):

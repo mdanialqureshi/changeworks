@@ -209,6 +209,7 @@ def test_every_rule_has_a_fixture() -> None:
         "secrets-in-verify",
         "expression-in-run",
         "think-lockdown",
+        "scripted-mode",
     }
 
 
@@ -530,3 +531,204 @@ def test_unscoped_bash_values(value: str, bad: bool) -> None:
     from changeworks.workflow_lint import _unscoped_bash
 
     assert _unscoped_bash(value) is bad
+
+
+# --- scripted mode (cloud-check's $0 run, DESIGN §2.8) ---------------------
+
+LIVE_IF = "        if: vars.CHANGEWORKS_ENGINE != 'scripted'\n"
+SCRIPTED_IF = "        if: vars.CHANGEWORKS_ENGINE == 'scripted'\n"
+TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}"
+
+
+@pytest.mark.parametrize(
+    ("condition", "ok"),
+    [
+        ("vars.CHANGEWORKS_ENGINE != 'scripted'", True),
+        ("${{ vars.CHANGEWORKS_ENGINE != 'scripted' }}", True),
+        ("success() && vars.CHANGEWORKS_ENGINE != 'scripted'", True),
+        ("'scripted' != vars.CHANGEWORKS_ENGINE", True),
+        ("(vars.CHANGEWORKS_ENGINE != 'Scripted')", True),
+        ("vars.CHANGEWORKS_ENGINE != 'scripted' || always()", False),
+        ("always() || vars.CHANGEWORKS_ENGINE != 'scripted'", False),
+        ("!(vars.CHANGEWORKS_ENGINE == 'scripted')", False),
+        ("vars.CHANGEWORKS_ENGINE != 'scripted-ish'", False),
+        ("vars.OTHER != 'scripted'", False),
+        ("(vars.CHANGEWORKS_ENGINE != 'scripted'", False),
+    ],
+)
+def test_live_guard_variants(condition: str, ok: bool) -> None:
+    found = variant(LIVE_IF, f'        if: "{condition}"\n')
+    assert [f.rule for f in found] == ([] if ok else ["scripted-mode"])
+
+
+def test_an_unguarded_api_key_step_is_refused_too() -> None:
+    text = CLEAN.replace(LIVE_IF, "").replace(
+        TOKEN_ENV, "ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}"
+    )
+    found = lint(text, repo_root=FIXTURES)
+    assert [f.rule for f in found] == ["scripted-mode"]
+    assert "model credential" in found[0].message
+
+
+def test_a_job_level_live_guard_covers_its_steps() -> None:
+    text = CLEAN.replace(LIVE_IF, "").replace(
+        "    timeout-minutes: 35\n",
+        "    timeout-minutes: 35\n"
+        "    if: inputs.stage == 'implement' && "
+        "vars.CHANGEWORKS_ENGINE != 'scripted'\n",
+    )
+    found = lint(text, repo_root=FIXTURES)
+    # the scripted step keeps its own guard, so only credentials matter
+    assert found == []
+
+
+def test_the_scripted_step_needs_the_scripted_guard() -> None:
+    assert [f.rule for f in variant(SCRIPTED_IF, "")] == ["scripted-mode"]
+    found = variant(SCRIPTED_IF, LIVE_IF)
+    assert [f.rule for f in found] == ["scripted-mode"]
+    assert "only in scripted mode" in found[0].message
+
+
+def test_a_guard_on_another_step_does_not_count() -> None:
+    text = CLEAN.replace(LIVE_IF, "").replace(
+        "      - run: uv sync --frozen\n",
+        "      - run: uv sync --frozen\n" + LIVE_IF,
+    )
+    assert [f.rule for f in lint(text, repo_root=FIXTURES)] == [
+        "scripted-mode"
+    ]
+
+
+# --- the template's scripted path ------------------------------------------
+
+
+def _template() -> dict:
+    return yaml.safe_load((TEMPLATES / "changeworks.yml").read_text())
+
+
+def _mode_of(step: dict) -> str:
+    """Which mode a template step runs in: live, scripted or both."""
+    condition = step.get("if")
+    if condition is None:
+        return "both"
+    if condition == "vars.CHANGEWORKS_ENGINE != 'scripted'":
+        return "live"
+    if condition == "vars.CHANGEWORKS_ENGINE == 'scripted'":
+        return "scripted"
+    return "both"  # any other condition may run in either mode
+
+
+def _runs_in(job: dict, mode: str) -> list[dict]:
+    return [s for s in job["steps"] if _mode_of(s) in (mode, "both")]
+
+
+def _mentions_secret(step: dict) -> bool:
+    return "secrets." in json.dumps(step)
+
+
+MODEL_JOBS = {
+    "implement": (
+        "implement",
+        "$RUNNER_TEMP/out/claude.json",
+        "cw-report-implement",
+    ),
+    "think": ("think", "$RUNNER_TEMP/think-out/think.json", "cw-report-think"),
+    "review": (
+        "review",
+        "$RUNNER_TEMP/review-out/review.json",
+        "cw-report-review",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(MODEL_JOBS))
+def test_scripted_mode_runs_no_claude_and_sees_no_secret(name: str) -> None:
+    job = _template()["jobs"][name]
+    assert "secrets." not in json.dumps(job.get("env") or {})
+    steps = _runs_in(job, "scripted")
+    for step in steps:
+        assert not _mentions_secret(step), step.get("name")
+        assert not claude_invocations(step.get("run", "")), step.get("name")
+        assert "@anthropic-ai/claude-code" not in step.get("run", "")
+        assert "CLAUDE_CODE" not in json.dumps(step.get("env") or {})
+    command, out, artifact = MODEL_JOBS[name]
+    scripted = [
+        s for s in steps if "changeworks.jobs.scripted" in s.get("run", "")
+    ]
+    [step] = scripted
+    assert _mode_of(step) == "scripted"
+    argv = " ".join(step["run"].replace("\\\n", " ").split())
+    assert (
+        f'"$RUNNER_TEMP/cw/bin/python" -m changeworks.jobs.scripted {command} '
+        in argv
+    )
+    assert f'--out "{out}"' in argv
+    # the job code it runs is the factory's pinned package, installed in
+    # this job before the scripted step, in scripted mode
+    installs = [
+        i
+        for i, s in enumerate(steps)
+        if '"$CHANGEWORKS_PACKAGE"' in s.get("run", "")
+    ]
+    assert installs and installs[0] < steps.index(step)
+    # what the step writes is what the job uploads for report
+    [upload] = [s for s in steps if s.get("with", {}).get("name") == artifact]
+    assert upload["with"]["path"].startswith("${{ runner.temp }}/")
+    folder = out.removeprefix("$RUNNER_TEMP/").rsplit("/", 1)[0]
+    assert upload["with"]["path"].rstrip("/").endswith(folder)
+
+
+@pytest.mark.parametrize("name", sorted(MODEL_JOBS))
+def test_live_mode_runs_claude_with_one_credential_and_no_replay(
+    name: str,
+) -> None:
+    job = _template()["jobs"][name]
+    steps = _runs_in(job, "live")
+    assert not [
+        s for s in steps if "changeworks.jobs.scripted" in s.get("run", "")
+    ]
+    holders = [s for s in steps if _mentions_secret(s)]
+    [holder] = holders
+    assert _mode_of(holder) == "live"
+    assert set(holder["env"]) & {
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+    } == {"CLAUDE_CODE_OAUTH_TOKEN"}
+    assert claude_invocations(holder["run"])
+    # the live-only steps are exactly Claude Code's own
+    live_only = [s["name"] for s in job["steps"] if _mode_of(s) == "live"]
+    assert all(
+        "Claude Code" in n or "token" in n or "settings" in n
+        for n in live_only
+    ), live_only
+
+
+def test_report_names_the_engine_by_the_same_test() -> None:
+    env = _template()["jobs"]["report"]["steps"][-1]["env"]
+    assert env["ENGINE"] == (
+        "${{ vars.CHANGEWORKS_ENGINE == 'scripted' && 'scripted' "
+        "|| 'claude-code' }}"
+    )
+
+
+@pytest.mark.parametrize(
+    "token_step",
+    [
+        "      - name: Implement the spec (the only step with the plan token)\n",
+        "      - name: Think (the only step with the plan token; no tools)\n",
+        (
+            "      - name: Review the diff against the spec (the only step "
+            "with the token)\n"
+        ),
+    ],
+)
+def test_removing_a_template_guard_fails_lint(
+    tmp_path: Path, token_step: str
+) -> None:
+    path = install(tmp_path)
+    text = path.read_text()
+    guarded = token_step + LIVE_IF
+    assert text.count(guarded) == 1
+    path.write_text(text.replace(guarded, token_step))
+    assert [f.rule for f in lint(path)] == ["scripted-mode"]

@@ -28,6 +28,10 @@ Rules decided here (the design is silent):
   ``Claude AI usage limit reached|<reset epoch>``, the text
   :func:`~changeworks.errors.map_provider_error` maps to ``throttled``.
 - Run IDs count up from 1001 in dispatch order; ``RUN_ATTEMPT`` is 1.
+- **Scripted mode** (a script with ``engine = "scripted"``): think,
+  implement and review call :mod:`changeworks.jobs.scripted`, the code
+  the workflow's scripted steps run, and ``report`` gets ``ENGINE``
+  ``scripted``, as the template's report step would.
 """
 
 from __future__ import annotations
@@ -52,6 +56,7 @@ from changeworks.jobs import (
     load_factory,
     prepare,
     report,
+    scripted,
     think,
     verify,
     write_json,
@@ -124,6 +129,8 @@ class LocalActions:
             "RUN_ID": str(run_id),
             "RUN_ATTEMPT": "1",
         }
+        if self.scripted:
+            env["ENGINE"] = scripted.ENGINE
         if stage == "think":
             env.update(self._think(root, artifacts, env))
         elif stage == "implement":
@@ -133,6 +140,11 @@ class LocalActions:
         else:
             raise ReplayError(f"a run for stage {stage!r}")
         return report.report(artifacts, env, self.sfn)
+
+    @property
+    def scripted(self) -> bool:
+        """Play the workflow's scripted mode (the script says so)."""
+        return self.answers.script.engine == scripted.ENGINE
 
     # --- the fetch function, in-process ---------------------------------
 
@@ -154,6 +166,10 @@ class LocalActions:
         self, root: Path, artifacts: Path, env: dict[str, str]
     ) -> dict[str, str]:
         payload = think.fetch(root / "think", env, self.opener)
+        if self.scripted:
+            out = artifacts / "cw-report-think" / "think.json"
+            scripted.think(root / "think", out, {"MODEL": DEFAULT_MODEL})
+            return {"THINK_RESULT": "success"}
         schema = json.loads(payload.schema_)
         if schema == json.loads(TRIAGE_SCHEMA):
             kind = "triage"
@@ -211,6 +227,17 @@ class LocalActions:
         write_json(
             inputs / "readiness.json", prepare.readiness(workspace, signs)
         )
+        folder = artifacts / "cw-report-implement"
+        if self.scripted:
+            scripted.implement(inputs, workspace, folder / "claude.json", {})
+            run_git(workspace, "add", "--all")
+            diff = run_git(workspace, "diff", "--cached", "--binary", base)
+            (folder / "changes.patch").write_bytes(diff)
+            return {
+                "PREPARE_RESULT": "success",
+                "IMPLEMENT_RESULT": "success",
+                "BASE_SHA": base,
+            }
         run: ImplementRun = self.answers.next("implement")
         result_path = root / "engine" / "result.json"
         patch_path = None
@@ -231,7 +258,6 @@ class LocalActions:
                 route=Route.PLAN,
             )
         )
-        folder = artifacts / "cw-report-implement"
         write_json(folder / "claude.json", claude_result(result, run))
         if result.status == "done":
             run_git(workspace, "add", "--all")
@@ -296,13 +322,17 @@ class LocalActions:
             verify.write_review_input(
                 work / "review-input", payload.spec, payload.patch
             )
-            prompt = (work / "review-input" / "prompt.md").read_text()
-            output = self._model(
-                self.answers.next("review"),
-                prompt,
-                json.loads(REVIEW_SCHEMA),
-            )
-            write_json(artifacts / "cw-report-review" / "review.json", output)
+            review_out = artifacts / "cw-report-review" / "review.json"
+            if self.scripted:
+                scripted.review(work / "review-input", review_out, {})
+            else:
+                prompt = (work / "review-input" / "prompt.md").read_text()
+                output = self._model(
+                    self.answers.next("review"),
+                    prompt,
+                    json.loads(REVIEW_SCHEMA),
+                )
+                write_json(review_out, output)
             out["REVIEW_RESULT"] = "success"
         return out
 

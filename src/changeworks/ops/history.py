@@ -17,15 +17,18 @@ Rules decided here (the design is silent):
   the reviewer), ``ship`` (the stop: ``merged``, ``would-merge`` in
   bench mode, or why it stopped) and ``regret`` (an escape the monitor
   marked).
-- ``route`` is ``live``, or ``script`` when an attempt's ``engine`` is
-  ``scripted``. (The store Lambda writes ``claude-code`` for every
-  implement run in v1, so a scripted run reads ``live`` until the job
-  reports its engine.)
+- ``route`` is ``script`` when any model step of the run (an
+  ``ATTEMPT#``, ``TRIAGE#``, ``DRAFT#`` or ``REVIEW#`` row) has
+  ``engine`` ``scripted``, else ``live``. The engine is the one the
+  workflow's ``report`` job says ran (``jobs.report``), stored as it
+  came; a row without one (written before engines were reported) counts
+  as live.
 - **§2.5's labels** cannot go into a Day 22 line (its fields are an
   allowlist), so they go beside it: ``<name>.labels.jsonl``, one object
   per run (engine, model, billing mode, ``paid_usd``, ``list_usd`` as
   strings, attempts, throttles, job minutes, class, refusal, stop,
-  ``would_merge``). ``metrics --from`` reads both.
+  ``would_merge``). ``engines`` lists every model step's engine.
+  ``metrics --from`` reads both.
 - **No text leaves the table**: no issue, spec, patch, prompt or model
   output has a field to go into; words are cut to Day 22's 40
   characters.
@@ -62,6 +65,24 @@ def _at(moment: datetime | None, fallback: float) -> float:
     return moment.timestamp() if moment else fallback
 
 
+MODEL_ROWS = ("ATTEMPT", "TRIAGE", "DRAFT", "REVIEW")
+
+
+def engines(run: RunRows) -> set[str]:
+    """Every engine a model step of the run reported."""
+    return {
+        str(row["engine"])
+        for kind in MODEL_ROWS
+        for row in run.rows(kind)
+        if row.get("engine")
+    }
+
+
+def route_label(run: RunRows) -> str:
+    """``script`` if any model step ran the scripted engine, else live."""
+    return "script" if "scripted" in engines(run) else "live"
+
+
 def events(run: RunRows) -> list[Event]:
     """The run's Day 22 events, oldest first."""
     start = run.started()
@@ -72,8 +93,7 @@ def events(run: RunRows) -> list[Event]:
         "run": run.execution,
     }
     risk = run.meta.get("risk") or run.record.get("risk") or ""
-    engines = {str(a.get("engine")) for a in run.rows("ATTEMPT")}
-    route = "script" if "scripted" in engines else "live"
+    route = route_label(run)
     out: list[Event] = []
 
     def add(stage: str, outcome: str, at: float, **extra: Any) -> None:
@@ -185,9 +205,7 @@ def labels(run: RunRows) -> dict[str, Any]:
         "status": record.get("status") or run.meta.get("status"),
         "refusal": record.get("refusal") or run.meta.get("refusal"),
         "route": run.route(),
-        "engines": sorted(
-            {str(a["engine"]) for a in attempts if a.get("engine")}
-        ),
+        "engines": sorted(engines(run)),
         "models": sorted(
             {str(a["model"]) for a in attempts if a.get("model")}
         ),

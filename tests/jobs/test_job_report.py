@@ -151,8 +151,10 @@ def test_implement_success_output(tmp_path: Path) -> None:
         "run_attempt",
         "spec_sha256",
         "base_sha",
+        "engine",
     }
     assert output["stage"] == "implement"
+    assert output["engine"] == "claude-code"  # no ENGINE: a live run
     assert output["spec_sha256"] == spec_fields()["spec_sha256"]
     record = output["record"]
     assert record["patch"] == PATCH
@@ -378,3 +380,66 @@ def test_unknown_stage(tmp_path: Path) -> None:
     client = FakeClient()
     assert main(["--dir", str(tmp_path)], env("deploy"), client) == 1
     assert client.calls == []
+
+
+# --- the engine that ran (scripted mode, DESIGN §2.8) ------------------------
+
+SCRIPTED_RESULT = {**CLAUDE_OK, "engine": "scripted", "usage": {}}
+
+
+def test_a_scripted_implement_names_its_engine(tmp_path: Path) -> None:
+    client = FakeClient()
+    root = implement_dir(tmp_path, claude=SCRIPTED_RESULT)
+    report(root, env(ENGINE="scripted"), client)
+    kind, call = only_call(client)
+    assert kind == "success"
+    output = json.loads(call["output"])
+    assert output["engine"] == "scripted"
+    assert output["record"]["claude"]["engine"] == "scripted"
+    assert ImplementCallback.model_validate(output).engine == "scripted"
+
+
+def test_a_scripted_verify_names_its_engine(tmp_path: Path) -> None:
+    client = FakeClient()
+    review = {**review_ok(), "engine": "scripted"}
+    root = verify_dir(tmp_path, review=review)
+    report(root, env("verify", ENGINE="scripted"), client)
+    kind, call = only_call(client)
+    assert kind == "success"
+    assert json.loads(call["output"])["engine"] == "scripted"
+
+
+@pytest.mark.parametrize(
+    ("engine", "claude"),
+    [
+        ("scripted", CLAUDE_OK),  # Claude Code ran, the workflow says not
+        ("claude-code", SCRIPTED_RESULT),  # the replay ran, labelled live
+    ],
+)
+def test_an_engine_that_disagrees_with_the_result_fails(
+    tmp_path: Path, engine: str, claude: dict[str, Any]
+) -> None:
+    client = FakeClient()
+    report(implement_dir(tmp_path, claude=claude), env(ENGINE=engine), client)
+    kind, call = only_call(client)
+    assert kind == "failure"
+    assert call["error"] == "changeworks.implement.engine_mismatch"
+
+
+def test_an_unknown_engine_fails_the_stage(tmp_path: Path) -> None:
+    client = FakeClient()
+    report(implement_dir(tmp_path), env(ENGINE="harness"), client)
+    kind, call = only_call(client)
+    assert kind == "failure"
+    assert call["error"] == "changeworks.implement.bad_engine"
+
+
+def test_the_callback_engine_is_a_closed_set(tmp_path: Path) -> None:
+    client = FakeClient()
+    report(implement_dir(tmp_path), env(), client)
+    output = json.loads(only_call(client)[1]["output"])
+    output["engine"] = "api"  # only a think callback may say api
+    with pytest.raises(ValueError):
+        ImplementCallback.model_validate(output)
+    del output["engine"]  # an older template: live
+    assert ImplementCallback.model_validate(output).engine == "claude-code"

@@ -196,6 +196,7 @@ def test_api_route_think_calls_the_model_and_calls_back() -> None:
     parsed = ThinkCallback.model_validate(output)
     assert parsed.record.raw == '{"v":"x"}'
     assert parsed.item == EXECUTION
+    assert parsed.engine == "api"
     [request] = model.seen
     assert request.tools[0]["parameters"] == json.loads(SCHEMA)
     assert request.messages == [{"role": "user", "content": "Triage this."}]

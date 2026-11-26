@@ -34,10 +34,16 @@ Rules decided here (the design is silent):
   ``DEFAULT_WAIT_S`` when none does), plus 30-120 s of jitter, at least
   ``MIN_WAIT_S`` and at most ``MAX_WAIT_S``.
 - **ATTEMPT#** carries what publish and record read: ``patch``,
-  ``spec_hash``, ``base_sha``, ``usage``, ``engine`` (``claude-code``),
-  ``model``, ``provider``, ``billing_mode`` (from the reservation's
-  route), ``paid_usd`` (0 on plan) and ``list_usd`` (from
-  ``models.prices``, the dated price table, when set; else absent).
+  ``spec_hash``, ``base_sha``, ``usage``, ``engine`` (the callback's:
+  ``claude-code`` or ``scripted``), ``model``, ``provider``,
+  ``billing_mode`` (from the reservation's route), ``paid_usd`` (0 on
+  plan, and 0 for a ``scripted`` run on any route: no model was called)
+  and ``list_usd`` (from ``models.prices``, the dated price table, when
+  set; else absent; a scripted run's usage is zero, so it is 0).
+- **Engine everywhere**: ``TRIAGE#``/``DRAFT#`` and ``REVIEW#`` rows
+  keep the callback's ``engine`` too (``api`` for dispatch's own think
+  call), so ``history`` can tell a scripted run from a live one by any
+  model step, not only implement.
 - **VERIFY#** carries what publish reads: ``outcome`` (the decision),
   ``tree``, ``base_sha``, ``checks`` (``[{name, ok}]``), ``holdouts``
   (``{passed, total}``), ``tests`` (``{before, after}``), plus the
@@ -182,6 +188,7 @@ def _think(
         raw_sha256=common.sha256(parsed.record.raw),
         think=common.dynamo_safe(parsed.record.claude),
         think_run=parsed.run_id,
+        engine=parsed.engine,
         stored_at=iso(when),
     )
     return outcome("ok")
@@ -219,7 +226,7 @@ def _implement(
     model = _model_name(claude) or str(models.get("default") or "unknown")
     listed = _list_usd(usage, models.get("prices"), model)
     paid = Decimal(0)
-    if route is Route.API and listed is not None:
+    if route is Route.API and listed is not None and not _scripted(parsed):
         paid = listed
 
     result = outcome("ok")
@@ -266,7 +273,7 @@ def _implement(
         },
         spec_hash=parsed.spec_sha256,
         base_sha=parsed.base_sha,
-        engine="claude-code",
+        engine=parsed.engine,
         provider="anthropic",
         model=model,
         billing_mode=billing_mode_for(route),
@@ -295,6 +302,11 @@ def _implement(
         values["Throttled"] = 1
     metric(values)
     return result
+
+
+def _scripted(parsed: ImplementCallback) -> bool:
+    """A scripted run called no model: it is never paid."""
+    return parsed.engine == "scripted"
 
 
 def _usage(raw: Any) -> Usage:
@@ -442,6 +454,7 @@ def _verify(
             ),
             review=common.dynamo_safe(meta),
             run_id=parsed.run_id,
+            engine=parsed.engine,
             stored_at=iso(when),
         )
     if parsed.decision != "pass":

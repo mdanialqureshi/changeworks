@@ -1,0 +1,8 @@
+{
+  "status": "done",
+  "final_text": "recorded cloud-check review",
+  "structured_output": {
+    "summary": "The change adds docs/cloud-check.md as the spec asks and touches no other file.",
+    "findings": []
+  }
+}

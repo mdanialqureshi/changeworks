@@ -34,6 +34,8 @@ Rules decided here (the design is silent):
   ``NONCE_TTL_S`` (45 minutes: the run's wait is 40).
 - **Model**: ``models.think`` if set, else ``models.default``, else
   ``claude-haiku-5-5``.
+- **Engine**: an api-route think callback says ``engine`` ``api``, so
+  ``store`` never labels it ``claude-code`` or ``scripted``.
 """
 
 from __future__ import annotations
@@ -214,6 +216,7 @@ def _think_api(
         "item": ref.execution,
         "run_id": "",
         "run_attempt": "",
+        "engine": "api",
         "record": {
             "raw": raw,
             "claude": {

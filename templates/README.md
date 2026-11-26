@@ -34,6 +34,11 @@ variables → Actions):
 - variable `CHANGEWORKS_FETCH_URL`: the holdout-fetch function URL.
 - variable `CHANGEWORKS_CALLBACK_ROLE_ARN`: the stack output
   `CallbackRoleArn`.
+- variable `CHANGEWORKS_ENGINE` (optional; leave unset): `changeworks
+  cloud-check` sets it to `scripted` for its run and puts it back
+  afterwards. While it is `scripted`, no Claude Code step runs and the
+  token is never read; the jobs replay the recorded cloud-check fixture
+  ($0) and refuse any other issue.
 
 ## Check it
 

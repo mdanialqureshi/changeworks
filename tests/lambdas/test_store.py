@@ -379,3 +379,59 @@ def test_verify_of_another_spec_is_rejected() -> None:
 def test_store_refuses_stages_it_does_not_take() -> None:
     with pytest.raises(ValueError):
         run(Table(), event("review", {}))
+
+
+# --- the engine that ran ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("engine", ["scripted", "claude-code", "api"])
+def test_think_rows_keep_the_engine(engine: str) -> None:
+    table = Table()
+    table.put({"pk": RUN, "sk": "TRIAGE#0", "prompt": "p"})
+    callback = {**base("think"), "engine": engine, "record": {"raw": "{}"}}
+    run(table, event("triage", callback))
+    assert table.get(RUN, "TRIAGE#0")["engine"] == engine
+
+
+def test_a_think_without_an_engine_is_claude_code() -> None:
+    table = Table()
+    table.put({"pk": RUN, "sk": "DRAFT#0", "prompt": "p"})
+    run(table, event("draft", {**base("think"), "record": {"raw": "{}"}}))
+    assert table.get(RUN, "DRAFT#0")["engine"] == "claude-code"
+
+
+def test_a_scripted_verify_stores_a_scripted_review() -> None:
+    table = Table()
+    seed_spec(table)
+    run(table, event("verify", verify_cb(engine="scripted")))
+    assert table.get(RUN, review_sk(1, 0))["engine"] == "scripted"
+
+
+def test_a_scripted_implement_is_never_paid_even_on_the_api_route() -> None:
+    table = Table()
+    seed_spec(table)
+    table.put({"pk": RUN, "sk": RESERVATION, "route": "api"})
+    p = params(models={"default": "claude-haiku-5-5", "prices": PRICES})
+    callback = {**implement_cb(), "engine": "scripted"}
+    assert run(table, event("implement", callback), p=p) == {"outcome": "ok"}
+    held = table.get(RUN, attempt_sk(1))
+    assert held["engine"] == "scripted"
+    assert Decimal(str(held["paid_usd"])) == 0
+    assert held["billing_mode"] == "api"
+
+
+@pytest.mark.parametrize(
+    ("stage", "callback"),
+    [
+        ("implement", {**implement_cb(), "engine": "api"}),
+        ("implement", {**implement_cb(), "engine": "harness"}),
+        ("verify", verify_cb(engine="Scripted")),
+    ],
+)
+def test_an_engine_outside_the_closed_set_is_rejected(
+    stage: str, callback: dict[str, Any]
+) -> None:
+    table = Table()
+    seed_spec(table)
+    with pytest.raises(CallbackRejected, match=r"engine \(literal_error\)"):
+        run(table, event(stage, callback))

@@ -11,6 +11,15 @@
 # plan token, and only through their own env. Lint before every change:
 #   python -m changeworks.workflow_lint .github/workflows/changeworks.yml
 #
+# Scripted mode (DESIGN §2.8, `changeworks cloud-check`): when the repo
+# variable CHANGEWORKS_ENGINE is `scripted`, every step that installs or
+# runs Claude Code is skipped by its `if:` (so the token step never runs
+# and the secret is never put into an environment) and the factory's own
+# pinned job code replays its recorded cloud-check answers instead
+# (`python -m changeworks.jobs.scripted`, $0). Any other value, or none,
+# runs Claude Code as before. GitHub compares strings case-insensitively,
+# so `Scripted` also selects scripted mode.
+#
 # Checked against official pages on 25 Nov 2026:
 # - code.claude.com/docs/en/cli-reference: --setting-sources,
 #   --strict-mcp-config, --settings (merges, files <=2 MiB),
@@ -201,10 +210,18 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
 
+      - name: Install the factory's job code (scripted mode only)
+        if: vars.CHANGEWORKS_ENGINE == 'scripted'
+        run: |
+          uv venv --quiet --python "$PYTHON_VERSION" "$RUNNER_TEMP/cw"
+          uv pip install --quiet --python "$RUNNER_TEMP/cw/bin/python" \
+            "$CHANGEWORKS_PACKAGE"
+
       - name: uv sync --frozen (before any credential exists)
         run: uv sync --frozen
 
       - name: Install the sandbox's dependencies and Claude Code (pinned)
+        if: vars.CHANGEWORKS_ENGINE != 'scripted'
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q bubblewrap socat
@@ -219,6 +236,7 @@ jobs:
       # In -p mode a settings file that fails to load is skipped, not
       # fatal: so refuse to start unless it parses and holds the lock-down.
       - name: Check the settings file before the token exists
+        if: vars.CHANGEWORKS_ENGINE != 'scripted'
         run: |
           python3 - .github/changeworks/claude-settings.json <<'PY'
           import json, sys
@@ -234,6 +252,7 @@ jobs:
           PY
 
       - name: Implement the spec (the only step with the plan token)
+        if: vars.CHANGEWORKS_ENGINE != 'scripted'
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
@@ -256,6 +275,17 @@ jobs:
             --output-format json \
             < "$RUNNER_TEMP/inputs/prompt.md" \
             > "$RUNNER_TEMP/out/claude.json"
+
+      # Scripted mode: the recorded fixture patch, applied by the scripted
+      # engine from the factory's pinned code. No credential exists here.
+      - name: Implement from the recorded fixture (scripted engine, $0)
+        if: vars.CHANGEWORKS_ENGINE == 'scripted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          "$RUNNER_TEMP/cw/bin/python" -m changeworks.jobs.scripted \
+            implement --inputs "$RUNNER_TEMP/inputs" \
+            --workspace "$GITHUB_WORKSPACE" \
+            --out "$RUNNER_TEMP/out/claude.json"
 
       - name: Make the patch with the pristine .git and factory config
         env:
@@ -385,7 +415,22 @@ jobs:
           name: cw-review-input
           path: ${{ runner.temp }}/review
 
+      - name: Set up uv (scripted mode only)
+        if: vars.CHANGEWORKS_ENGINE == 'scripted'
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+
+      - name: Install the factory's job code (scripted mode only)
+        if: vars.CHANGEWORKS_ENGINE == 'scripted'
+        run: |
+          uv venv --quiet --python "$PYTHON_VERSION" "$RUNNER_TEMP/cw"
+          uv pip install --quiet --python "$RUNNER_TEMP/cw/bin/python" \
+            "$CHANGEWORKS_PACKAGE"
+
       - name: Install the sandbox's dependencies and Claude Code (pinned)
+        if: vars.CHANGEWORKS_ENGINE != 'scripted'
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q bubblewrap socat
@@ -398,6 +443,7 @@ jobs:
             "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
 
       - name: Review the diff against the spec (the only step with the token)
+        if: vars.CHANGEWORKS_ENGINE != 'scripted'
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
@@ -418,6 +464,14 @@ jobs:
             --output-format json \
             < "$RUNNER_TEMP/review/prompt.md" \
             > "$RUNNER_TEMP/review-out/review.json"
+
+      - name: Review from the recorded fixture (scripted engine, $0)
+        if: vars.CHANGEWORKS_ENGINE == 'scripted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/review-out"
+          "$RUNNER_TEMP/cw/bin/python" -m changeworks.jobs.scripted \
+            review --dir "$RUNNER_TEMP/review" \
+            --out "$RUNNER_TEMP/review-out/review.json"
 
       - name: Upload the review
         if: always()
@@ -472,6 +526,7 @@ jobs:
             --out "$RUNNER_TEMP/think"
 
       - name: Install the sandbox's dependencies and Claude Code (pinned)
+        if: vars.CHANGEWORKS_ENGINE != 'scripted'
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q bubblewrap socat
@@ -486,6 +541,7 @@ jobs:
       # As in implement: refuse to start unless the settings parse and hold
       # the lock-down, before the token exists.
       - name: Check the settings before the token exists
+        if: vars.CHANGEWORKS_ENGINE != 'scripted'
         run: |
           python3 - <<'PY'
           import json, os
@@ -500,6 +556,7 @@ jobs:
           PY
 
       - name: Think (the only step with the plan token; no tools)
+        if: vars.CHANGEWORKS_ENGINE != 'scripted'
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
@@ -522,6 +579,14 @@ jobs:
             --output-format json \
             < "$RUNNER_TEMP/think/prompt.md" \
             > "$RUNNER_TEMP/think-out/think.json"
+
+      - name: Think from the recorded fixture (scripted engine, $0)
+        if: vars.CHANGEWORKS_ENGINE == 'scripted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/think-out"
+          "$RUNNER_TEMP/cw/bin/python" -m changeworks.jobs.scripted \
+            think --dir "$RUNNER_TEMP/think" \
+            --out "$RUNNER_TEMP/think-out/think.json"
 
       - name: Upload the raw output
         if: always()
@@ -587,6 +652,9 @@ jobs:
           VERIFY_RESULT: ${{ needs.verify.result }}
           REVIEW_RESULT: ${{ needs.review.result }}
           THINK_RESULT: ${{ needs.think.result }}
+          # The engine the model steps ran, by the same test as their
+          # `if:`s; report checks it against the stage's own result.
+          ENGINE: ${{ vars.CHANGEWORKS_ENGINE == 'scripted' && 'scripted' || 'claude-code' }}
         run: |
           "$RUNNER_TEMP/cw/bin/python" -m changeworks.jobs.report \
             --dir "$RUNNER_TEMP/report"

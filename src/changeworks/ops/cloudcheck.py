@@ -27,8 +27,8 @@ What it does, in order:
    Gate 2 with ``/changeworks refuse``.
 6. **Judge**: the execution succeeded, visited every stage up to Gate 2
    (:data:`EXPECTED`), and ``RUN#<execution>``/``RECORD`` says
-   ``refused_at_gate2`` with ``paid_usd`` 0 and billing mode
-   ``subscription`` only.
+   ``refused_at_gate2`` with ``paid_usd`` 0, billing mode
+   ``subscription`` only and engines ``["scripted"]`` only.
 7. **Clean up**, always (``finally``): stop the execution if it is still
    running, close the fixture PR and delete its branch, close the issue,
    restore ``models`` and the repo variable.
@@ -58,6 +58,16 @@ Rules decided here (the design is silent):
   CI); on timeout the execution is stopped and the check fails.
 - **Polling** every ``poll_s`` seconds (15), through injected ``clock``
   and ``sleep``, so the tests run on a fake clock.
+- **The fixture asks for a new file** (``docs/cloud-check.md``), not an
+  edit: the demo repo's contents are not the factory's to know, and a
+  patch that only adds a file applies to any base tree. The answers to
+  it (triage, spec draft, patch, review) ship with the job code in
+  ``changeworks/jobs/recorded/cloud-check/`` and are replayed by
+  :mod:`changeworks.jobs.scripted`, which refuses any other issue.
+- **Scripted, or it failed**: the record's engines must be exactly
+  ``["scripted"]``. A ``claude-code`` engine there means the workflow
+  ran Claude Code despite ``CHANGEWORKS_ENGINE=scripted`` (on the plan
+  route that is still $0, so ``paid_usd`` alone would not show it).
 """
 
 from __future__ import annotations
@@ -84,19 +94,21 @@ MIN_READINESS = 2
 TIMEOUT_S = 45 * 60
 POLL_S = 15
 
-FIXTURE_TITLE = "cloud-check: fix the typo in docs/usage.md"
+FIXTURE_TITLE = "cloud-check: add docs/cloud-check.md"
 FIXTURE_BODY = """\
 ### Files
 
-docs/usage.md
+docs/cloud-check.md
 
-### What is wrong
+### What is missing
 
-The first heading reads "Usgae"; it should read "Usage".
+Nothing in docs/ says what `changeworks cloud-check` does to this
+repository.
 
 ### Expected
 
-docs/usage.md's first heading is "Usage". No other file changes.
+A new page, docs/cloud-check.md, headed "Cloud check", says in one
+paragraph what the check does. No other file changes.
 
 _Opened by `changeworks cloud-check`: a fixture item, run with the
 scripted engine on the plan route ($0). It is refused at Gate 2 and
@@ -348,6 +360,12 @@ def record_problems(record: dict[str, Any]) -> list[str]:
     modes = set(record.get("billing_modes") or [])
     if modes - {"subscription"}:
         problems.append(f"billing modes {sorted(modes)}, not subscription")
+    engines = sorted(set(record.get("engines") or []))
+    if engines != [SCRIPTED]:
+        problems.append(
+            f"engines {engines}, not ['scripted']: the workflow did not "
+            f"run the scripted engine (is {ENGINE_VAR} honoured?)"
+        )
     return problems
 
 

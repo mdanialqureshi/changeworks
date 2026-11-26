@@ -157,8 +157,10 @@ def test_build_think_sends_only_the_raw_output_and_metadata(
         "item",
         "run_id",
         "run_attempt",
+        "engine",
         "record",
     }
+    assert out["engine"] == "claude-code"
     record = out["record"]
     assert json.loads(record["raw"]) == CLAUDE["structured_output"]
     assert "structured_output" not in record["claude"]

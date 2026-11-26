@@ -72,6 +72,13 @@ Rules (``Finding.rule``), each checked statically, nothing executed:
     than ``{}`` (so no ``id-token`` and no token scope), or runs a
     ``claude`` call that could use a tool: ``--tools`` must be given and
     be exactly ``""``, and every ``--allowedTools`` value must be ``""``.
+``scripted-mode``
+    a step that runs ``claude`` with a model credential in its ``env``
+    and could run in scripted mode: neither its own ``if:`` nor its
+    job's has ``vars.CHANGEWORKS_ENGINE != 'scripted'`` as a top-level
+    ``&&`` term; or a step that runs the scripted engine
+    (``-m changeworks.jobs.scripted``) without
+    ``vars.CHANGEWORKS_ENGINE == 'scripted'`` the same way.
 
 Decisions where the design is silent:
 
@@ -95,6 +102,17 @@ Decisions where the design is silent:
   repo root: the workflow file's ``.github/workflows/..`` parent, or
   the ``repo_root`` argument. A settings value that cannot be resolved
   is a ``claude-lockdown`` finding: unchecked means unsafe.
+* **Scripted mode is proven by the ``if:`` alone** (``scripted-mode``).
+  A skipped step's ``env`` is never evaluated, so a guarded token step
+  never puts the secret into any environment. The guard must be a
+  top-level ``&&`` term of the step's or the job's ``if:`` (``${{ }}``
+  optional; case, spaces and the operand order are ignored, since
+  GitHub compares case-insensitively); an ``if:`` with a top-level
+  ``||``, or none, proves nothing and fails. The rule holds for every
+  workflow, with or without scripted steps: a credential step without
+  the guard would run Claude Code when ``cloud-check`` asked for $0.
+  A credential outside a ``claude`` step's ``env`` is already
+  ``model-credential-scope`` and is not repeated here.
 * ``lint`` takes a :class:`~pathlib.Path` (read as a file) or a ``str``
   (read as a file if it names an existing file and has no newline,
   otherwise linted as YAML text).
@@ -132,6 +150,10 @@ FORBIDDEN_FLAGS = (
     "--plugin-dir",
 )
 IMPLEMENT_MAX_MINUTES = 35
+ENGINE_VAR = "vars.changeworks_engine"
+LIVE_GUARD = f"{ENGINE_VAR}!='scripted'"
+SCRIPTED_GUARD = f"{ENGINE_VAR}=='scripted'"
+_SCRIPTED_JOB = re.compile(r"-m\s+changeworks\.jobs\.scripted\b")
 
 _SHA = re.compile(r"[0-9a-f]{40}")
 _ACTION = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[^@\s]+)?@(\S+)")
@@ -226,6 +248,7 @@ class _Linter:
         self.verify_secrets()
         self.run_expressions()
         self.think_job()
+        self.scripted_mode()
         return self.findings
 
     # -- permissions and triggers --------------------------------------------
@@ -642,6 +665,35 @@ class _Linter:
                         where,
                     )
 
+    def scripted_mode(self) -> None:
+        for name, job in self.jobs.items():
+            job_if = job.get("if") if isinstance(job, dict) else None
+            for index, step in _steps(job):
+                where = f"jobs.{name}.steps[{index}]"
+                guards = (step.get("if"), job_if)
+                live = any(_guarded(g, LIVE_GUARD) for g in guards)
+                only_scripted = any(
+                    _guarded(g, SCRIPTED_GUARD) for g in guards
+                )
+                secret = _holds_credential(step.get("env"))
+                if _invokes_claude(step) and secret and not live:
+                    self.add(
+                        "scripted-mode",
+                        "a claude step with a model credential must not run "
+                        "in scripted mode: give it if: "
+                        "vars.CHANGEWORKS_ENGINE != 'scripted'",
+                        where,
+                    )
+                run = step.get("run")
+                replays = isinstance(run, str) and _SCRIPTED_JOB.search(run)
+                if replays and not only_scripted:
+                    self.add(
+                        "scripted-mode",
+                        "the scripted engine must run only in scripted mode: "
+                        "give it if: vars.CHANGEWORKS_ENGINE == 'scripted'",
+                        where,
+                    )
+
     def run_expressions(self) -> None:
         for name, job in self.jobs.items():
             for index, step in _steps(job):
@@ -729,6 +781,91 @@ def _parse_flags(args: list[str]) -> dict[str, list[str]]:
         elif current is not None:
             flags[current].append(arg)
     return flags
+
+
+def _holds_credential(env: Any) -> bool:
+    """True if a step ``env`` names or references a model credential."""
+    if not isinstance(env, dict):
+        return False
+    for key, value in env.items():
+        if isinstance(key, str) and key in MODEL_KEYS:
+            return True
+        if isinstance(value, str):
+            refs = {m.upper() for m in _SECRET_REF.findall(value)}
+            if refs & MODEL_KEYS:
+                return True
+    return False
+
+
+def if_terms(condition: Any) -> list[str] | None:
+    """The top-level ``&&`` terms of an ``if:``, normalised.
+
+    Normalised: ``${{ }}`` and outer parentheses removed, lower case,
+    no whitespace. ``None`` when nothing can be proven: no condition, a
+    top-level ``||``, or unbalanced parentheses or quotes.
+    """
+    if not isinstance(condition, str):
+        return None
+    text = condition.strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
+    text = "".join(text.split()).lower()
+    while text.startswith("(") and _closes_at_end(text):
+        text = text[1:-1]
+    terms: list[str] = []
+    depth, quoted, start, i = 0, False, 0, 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "'":
+            quoted = not quoted
+        elif not quoted and ch == "(":
+            depth += 1
+        elif not quoted and ch == ")":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif not quoted and depth == 0 and text.startswith("||", i):
+            return None
+        elif not quoted and depth == 0 and text.startswith("&&", i):
+            terms.append(text[start:i])
+            start = i + 2
+            i += 1
+        i += 1
+    if depth or quoted:
+        return None
+    terms.append(text[start:])
+    return [_strip_parens(t) for t in terms]
+
+
+def _closes_at_end(text: str) -> bool:
+    """True if the ``(`` at 0 is closed by the last character."""
+    depth = 0
+    quoted = False
+    for index, ch in enumerate(text):
+        if ch == "'":
+            quoted = not quoted
+        elif not quoted and ch == "(":
+            depth += 1
+        elif not quoted and ch == ")":
+            depth -= 1
+            if depth == 0:
+                return index == len(text) - 1
+    return False
+
+
+def _strip_parens(term: str) -> str:
+    while term.startswith("(") and _closes_at_end(term):
+        term = term[1:-1]
+    return term
+
+
+def _guarded(condition: Any, guard: str) -> bool:
+    """True if ``guard`` is a top-level ``&&`` term of ``condition``."""
+    terms = if_terms(condition)
+    if terms is None:
+        return False
+    left, op, right = guard.partition("!=" if "!=" in guard else "==")
+    return any(t in (guard, f"{right}{op}{left}") for t in terms)
 
 
 def _invokes_claude(step: Mapping[str, Any]) -> bool:

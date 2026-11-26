@@ -16,6 +16,7 @@ jobs:
           persist-credentials: false
       - run: uv sync --frozen
       - name: Implement
+        if: vars.CHANGEWORKS_ENGINE != 'scripted'
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
@@ -28,6 +29,11 @@ jobs:
             --allowedTools "Read" "Edit" "Bash(uv run pytest *)" \
             --max-turns 40 \
             --model "$MODEL" < prompt.md
+      - name: Implement (scripted)
+        if: vars.CHANGEWORKS_ENGINE == 'scripted'
+        run: |
+          python -m changeworks.jobs.scripted implement \
+            --inputs in --workspace . --out out/claude.json
   verify:
     runs-on: ubuntu-24.04
     permissions:

@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from changeworks.ops import cloudcheck
+from changeworks.ops import history as hi
 from changeworks.replay import script as scripts
 from changeworks.replay.jobs import ReplayError
 from changeworks.replay.runner import ReplayResult, replay
@@ -97,6 +99,10 @@ PATHS = {
     + ["ReverifyRound", "CountReverify"]
     + VERIFY_TO_ROUTE
     + GATE2_TO_END,
+    "W-06": UP_TO_GATE1
+    + IMPLEMENTED
+    + VERIFY_TO_ROUTE
+    + ["Gate2", "Gate2Said", "Refused2", "Record", "End"],
 }
 PK = item_pk(REPO_ID, ISSUE)
 
@@ -311,3 +317,62 @@ def test_bench_mode_records_the_would_merge_and_leaves_main(
         for row in result.table.scan()
         if row["pk"] == f"REPO#{REPO_ID}" and row["sk"].startswith("MERGE#")
     ]
+
+
+# --- W-06: cloud-check's fixture through the workflow's scripted mode -------
+
+
+def test_w06_is_cloud_checks_issue_and_passes_its_judge(
+    tmp_path: Path,
+) -> None:
+    script = scripts.load(scripts.find("W-06"))
+    assert script.issue.title == cloudcheck.FIXTURE_TITLE
+    assert script.issue.body == cloudcheck.FIXTURE_BODY
+    result = run("W-06", tmp_path)
+    # every state cloud-check expects, and the record it judges
+    assert cloudcheck.missing_stages(result.path) == []
+    record = result.table.get("RUN#W-501-7-1", RECORD)
+    assert cloudcheck.record_problems(record) == []
+    assert record["engines"] == ["scripted"]
+    # nothing merged; the draft PR carries the recorded fixture's page
+    world = result.world
+    assert world.pr is not None and not world.pr["merged"]
+    assert world.file_at("main", "docs/cloud-check.md") is None
+
+
+def test_w06_records_every_model_step_as_scripted_and_unpaid(
+    tmp_path: Path,
+) -> None:
+    result = run("W-06", tmp_path)
+    run_pk = "RUN#W-501-7-1"
+    rows = {
+        row["sk"]: row for row in result.table.scan() if row["pk"] == run_pk
+    }
+    for sk in ("TRIAGE#0", "DRAFT#0", "ATTEMPT#1", "REVIEW#1#0"):
+        assert rows[sk]["engine"] == "scripted", sk
+    attempt = rows["ATTEMPT#1"]
+    assert attempt["paid_usd"] == 0
+    assert attempt["usage"]["output_tokens"] == 0
+    assert "docs/cloud-check.md" in attempt["patch"]
+    assert attempt["claude"]["engine"] == "scripted"
+    # history labels the run script, never live
+    events, labels = hi.export(result.table.scan())
+    assert events and {e.route for e in events} == {"script"}
+    assert labels[0]["engines"] == ["scripted"]
+    assert labels[0]["paid_usd"] == "0"
+
+
+def test_the_live_replays_stay_labelled_claude_code(tmp_path: Path) -> None:
+    result = run("W-01", tmp_path)
+    attempt = result.table.get("RUN#W-501-7-1", "ATTEMPT#1")
+    assert attempt["engine"] == "claude-code"
+    events, _ = hi.export(result.table.scan())
+    assert {e.route for e in events} == {"live"}
+
+
+def test_a_scripted_script_lists_no_model_answers() -> None:
+    script = scripts.load(scripts.find("W-06"))
+    data = script.model_dump()
+    data["review"] = [{"summary": "x", "findings": []}]
+    with pytest.raises(ValueError, match="recorded fixture"):
+        scripts.Script.model_validate(data)

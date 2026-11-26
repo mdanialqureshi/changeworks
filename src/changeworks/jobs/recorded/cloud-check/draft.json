@@ -1,0 +1,21 @@
+{
+  "status": "done",
+  "final_text": "recorded cloud-check spec draft",
+  "structured_output": {
+    "title": "Add docs/cloud-check.md (cloud-check fixture)",
+    "end_state": "docs/cloud-check.md exists, headed \"Cloud check\", with one paragraph saying what the cloud-check command does. No other file changes.",
+    "acceptance": [
+      "docs/cloud-check.md exists and its first line is \"# Cloud check\"",
+      "no other file changes"
+    ],
+    "evidence": [
+      {
+        "name": "page",
+        "command": "uv run python -c \"import pathlib; assert pathlib.Path('docs/cloud-check.md').read_text().startswith('# Cloud check')\""
+      }
+    ],
+    "only_touch": ["docs/cloud-check.md"],
+    "out_of_scope": ["every other file"],
+    "stop_conditions": []
+  }
+}
