@@ -110,6 +110,7 @@ ARCH = lambda_.Architecture.ARM_64
 
 #: Fixed names (§2.7): the alarms in `Changeworks` publish to the warn
 #: topic by name, and the CLI finds the dashboard and alarms by name.
+BUDGET_NAME = "changeworks-monthly"  # fixed: `changeworks cost` asks by name
 WARN_TOPIC = "changeworks-warn"
 TRIP_TOPIC = "changeworks-trip"
 DASHBOARD = "changeworks"
@@ -770,6 +771,7 @@ class GuardStack(Stack):
             self,
             "Budget",
             budget=budgets.CfnBudget.BudgetDataProperty(
+                budget_name=BUDGET_NAME,
                 budget_type="COST",
                 time_unit="MONTHLY",
                 budget_limit=budgets.CfnBudget.SpendProperty(

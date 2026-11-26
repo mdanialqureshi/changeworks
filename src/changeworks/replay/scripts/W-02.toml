@@ -1,0 +1,75 @@
+# W-02: the plan's usage limit stops the first implement run. The
+# state machine waits for the reset (plus jitter), reruns implement from
+# base as attempt 2, and the item goes on to a merge.
+id = "W-02"
+title = "Throttled implement run, wait for the reset, rerun"
+expect = "merged"
+gate1 = ["approve"]
+gate2 = ["approve"]
+
+[issue]
+title = "average() crashes on an invoice with no lines"
+body = """
+`quill.invoice.average([])` raises ZeroDivisionError. An invoice with
+no lines should average to 0.
+"""
+
+[[triage]]
+verdict = "accept"
+task_class = "bug"
+risk = "low"
+summary = "average() divides by zero on an empty list."
+questions = []
+
+[[draft]]
+title = "average() of no lines is 0"
+end_state = "quill.invoice.average([]) returns 0 instead of raising."
+acceptance = ["average([]) == 0", "a repro test covers it"]
+evidence = [
+    { name = "repro", command = "uv run pytest -q tests/test_average.py" },
+    { name = "suite", command = "uv run pytest -q" },
+]
+only_touch = ["src/quill/invoice.py", "tests/test_average.py"]
+out_of_scope = ["rounding"]
+
+[[implement]]
+status = "throttled"
+reset_in = 900
+
+[[implement]]
+status = "done"
+patch = '''
+diff --git a/src/quill/invoice.py b/src/quill/invoice.py
+--- a/src/quill/invoice.py
++++ b/src/quill/invoice.py
+@@ -3,4 +3,6 @@ def total(lines):
+ 
+ 
+ def average(lines):
++    if not lines:
++        return 0
+     return total(lines) / len(lines)
+diff --git a/tests/test_average.py b/tests/test_average.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_average.py
+@@ -0,0 +1,5 @@
++from quill.invoice import average
++
++
++def test_average_of_no_lines_is_zero():
++    assert average([]) == 0
+'''
+
+[[verify]]
+checks = 0
+holdouts = "pass"
+repro_base = 1
+repro_head = 0
+
+[[review]]
+summary = "The change does what the spec says."
+findings = []
+
+[[ci]]
+conclusion = "success"

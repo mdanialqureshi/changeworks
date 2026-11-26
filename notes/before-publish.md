@@ -8,8 +8,8 @@ The owner decides when the repo is shared. It is not shared with the classroom u
 
 | README mentions | Status |
 |---|---|
-| `changeworks replay`, `cloud-check`, `status`, `cost`, `metrics`, `autonomy`, `history --remote`, `bench` | not built (only `doctor`, `pause`, `resume`, `destroy` exist) |
-| `scripts/app_manifest.py` (and `--rotate`, `subject.py`, `seed_bench.py`) | not built |
+| `changeworks replay`, `cloud-check`, `status`, `cost`, `metrics`, `autonomy`, `history --remote`, `bench` | built 26 Nov 2026 and tested offline (replay runs W-01 to W-05 end to end); the live checks are build test #4 (`notes/build-tests.md`) |
+| `scripts/app_manifest.py` (and `--rotate`, `subject.py`, `seed_bench.py`) | `app_manifest.py` (with `--rotate`), `subject.py`, `seed_holdouts.py` and `seed_readiness.py` built 26 Nov 2026; `seed_bench.py` not built: `changeworks bench` seeds each task's holdouts itself, so drop it unless something still names it |
 | `SECURITY.md` (threat table mapped to OWASP's agentic top 10) | done 25 Nov 2026, mapped to the 2026 edition (published 9 Dec 2025); turn private vulnerability reporting on in the repo's settings before sharing |
 | `LICENSE` | done: MIT (owner's choice, 25 Nov 2026) |
 | Results table | pending the frozen bench (M7); fill it from the ledger, with route labels |

@@ -1,0 +1,27 @@
+# W-03: triage needs more information, asks once, and the reply still
+# leaves it unclear: the item is refused R-AMBIGUOUS (one round only).
+id = "W-03"
+title = "Needs information, still unclear after one round"
+expect = "rejected"
+refusal = "R-AMBIGUOUS"
+needs_info = ["It should look better, like the other docs."]
+
+[issue]
+title = "Make the docs nicer"
+body = """
+The docs could be better.
+"""
+
+[[triage]]
+verdict = "needs_info"
+task_class = "docs"
+risk = "low"
+summary = "Too vague to act on."
+questions = ["Which page, and what should change on it?"]
+
+[[triage]]
+verdict = "needs_info"
+task_class = "docs"
+risk = "low"
+summary = "Still no page or change named."
+questions = ["Which page, and what should change on it?"]

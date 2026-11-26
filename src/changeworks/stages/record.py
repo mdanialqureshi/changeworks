@@ -31,7 +31,8 @@ Rules decided here (the design is silent):
   writes are idempotent, so a retry repeats them harmlessly.
 - **The RUN# record** sums ``paid_usd`` and ``list_usd`` over the
   attempts (Decimal) and lists the engines, models and billing modes
-  seen, so every result names its route (§2.5).
+  seen, so every result names its route (§2.5). ``would_merge`` is true
+  when a bench-mode run recorded the decision instead of merging.
 """
 
 from __future__ import annotations
@@ -214,6 +215,10 @@ def record(
             merged.get("sha")
             if merged.get("execution") == ref.execution
             else None
+        ),
+        would_merge=bool(
+            merged.get("execution") == ref.execution
+            and merged.get("would_merge")
         ),
         settled=settled,
         recorded_at=iso(when),

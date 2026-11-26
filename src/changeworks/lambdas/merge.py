@@ -15,6 +15,12 @@ Idempotent: a merge already recorded for this execution
 (``ITEM#`` / ``MERGE``) answers ``merged`` without calling GitHub, so a
 retried invocation never merges or records twice. ``route`` only marks
 the PR ready and requests reviews, which GitHub treats as idempotent.
+
+**Bench mode** is on for a repo whose ID is in ``models.bench_repos``
+(a list of repo IDs in the ``models`` parameter, which every Lambda can
+already read; ``changeworks bench`` sets it for a pass and clears it
+after): route and merge record the would-merge decision instead of
+merging (:mod:`changeworks.stages.merge`).
 """
 
 from __future__ import annotations
@@ -47,12 +53,34 @@ def run(
     if merged.get("execution") == ref.execution and merged.get("sha"):
         return outcome("merged", pr=merged.get("pr"))
     approvers = params.approvers()
+    bench = in_bench(params, ref.repo_id)
     if name == "route":
         return stage.route(
-            dict(event["item"]), table, gh(), reviewers=approvers, now=now()
+            dict(event["item"]),
+            table,
+            gh(),
+            reviewers=approvers,
+            now=now(),
+            bench=bench,
         )
     return stage.merge(
-        dict(event["item"]), table, gh(), allowlist=approvers, now=now()
+        dict(event["item"]),
+        table,
+        gh(),
+        allowlist=approvers,
+        now=now(),
+        bench=bench,
+    )
+
+
+def in_bench(params: Any, repo_id: int) -> bool:
+    """Whether ``repo_id`` is in ``models.bench_repos`` (bench mode)."""
+    repos = params.models().get("bench_repos")
+    if not isinstance(repos, list):
+        return False
+    return any(
+        isinstance(r, int) and not isinstance(r, bool) and r == repo_id
+        for r in repos
     )
 
 

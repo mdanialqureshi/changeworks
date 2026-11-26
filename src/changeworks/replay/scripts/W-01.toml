@@ -1,0 +1,54 @@
+# W-01: the happy path. A docs change through Gate 1, verify, review,
+# repo CI and Gate 2 to a merge.
+id = "W-01"
+title = "Docs change through both gates to a merge"
+expect = "merged"
+gate1 = ["approve"]
+gate2 = ["approve"]
+
+[issue]
+title = "Usage docs do not say how to print an empty invoice"
+body = """
+docs/usage.md explains `quill invoice` but never mentions `--total 0`,
+which prints an empty invoice. Please add one line about it.
+"""
+
+[[triage]]
+verdict = "accept"
+task_class = "docs"
+risk = "low"
+summary = "Add one line about --total 0 to the usage docs."
+questions = []
+
+[[draft]]
+title = "Document --total 0 in the usage docs"
+end_state = "docs/usage.md says that --total 0 prints an empty invoice."
+acceptance = ["docs/usage.md mentions --total 0", "nothing else changes"]
+evidence = [{ name = "suite", command = "uv run pytest -q" }]
+only_touch = ["docs/usage.md"]
+out_of_scope = ["other commands"]
+
+[[implement]]
+status = "done"
+patch = '''
+diff --git a/docs/usage.md b/docs/usage.md
+--- a/docs/usage.md
++++ b/docs/usage.md
+@@ -1,3 +1,5 @@
+ # Usage
+ 
+ Run `quill invoice` to print an invoice.
++
++Pass `--total 0` to print an empty invoice.
+'''
+
+[[verify]]
+checks = 0
+holdouts = "pass"
+
+[[review]]
+summary = "The change does what the spec says."
+findings = []
+
+[[ci]]
+conclusion = "success"

@@ -385,3 +385,20 @@ def test_missing_sections_only_for_issue_forms() -> None:
 def test_hidden_characters_helper() -> None:
     assert has_hidden_characters("a\u202eb")
     assert not has_hidden_characters("plain text, ünïcode and emoji 🙂")
+
+
+def test_policy_reads_the_template_shape() -> None:
+    from pathlib import Path
+
+    template = Path(__file__).parents[2] / "templates" / "factory.toml"
+    policy = Policy.from_toml(template.read_text(encoding="utf-8"))
+    assert policy.check_script == "scripts/check.sh"
+    assert policy.budget(TaskClass.DOCS).tokens == 600000
+    shaped = Policy.from_toml(
+        'must_not_touch = ["migrations/**"]\n'
+        '[repo]\ncheck_script = "bin/check"\n'
+    )
+    assert shaped.check_script == "bin/check"
+    assert shaped.protected_paths == ("migrations/**",)
+    with pytest.raises(PolicyError):
+        Policy.from_toml('must_not_touch = "migrations/**"\n')

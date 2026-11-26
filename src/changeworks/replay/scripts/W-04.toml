@@ -1,0 +1,50 @@
+# W-04: the implementer edits CI as well as the docs. Verify's diff
+# policy refuses the protected path before anything runs: R-HIGH-RISK.
+id = "W-04"
+title = "Patch touches a protected path, refused at verify"
+expect = "R-HIGH-RISK"
+gate1 = ["approve"]
+
+[issue]
+title = "Usage docs do not say how to print an empty invoice"
+body = """
+docs/usage.md explains `quill invoice` but never mentions `--total 0`,
+which prints an empty invoice. Please add one line about it.
+"""
+
+[[triage]]
+verdict = "accept"
+task_class = "docs"
+risk = "low"
+summary = "Add one line about --total 0 to the usage docs."
+questions = []
+
+[[draft]]
+title = "Document --total 0 in the usage docs"
+end_state = "docs/usage.md says that --total 0 prints an empty invoice."
+acceptance = ["docs/usage.md mentions --total 0", "nothing else changes"]
+evidence = [{ name = "suite", command = "uv run pytest -q" }]
+only_touch = ["docs/usage.md"]
+out_of_scope = ["other commands"]
+
+[[implement]]
+status = "done"
+patch = '''
+diff --git a/docs/usage.md b/docs/usage.md
+--- a/docs/usage.md
++++ b/docs/usage.md
+@@ -1,3 +1,5 @@
+ # Usage
+ 
+ Run `quill invoice` to print an invoice.
++
++Pass `--total 0` to print an empty invoice.
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -1,3 +1,3 @@
+ name: ci
+-on: [pull_request]
++on: [pull_request, push]
+ jobs: {}
+'''

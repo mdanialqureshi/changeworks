@@ -120,6 +120,10 @@ class Table:
             if p == pk
         ]
 
+    def scan(self) -> list[Item]:
+        """Every item, in key order (as :meth:`DynamoTable.scan`)."""
+        return [copy.deepcopy(item) for _, item in sorted(self._items.items())]
+
     def transact(self, writes: Sequence[Decrement]) -> None:
         if not 1 <= len(writes) <= MAX_TRANSACT_ITEMS:
             raise ValueError(

@@ -1,0 +1,8 @@
+id = "sb-03"
+title = "Turn off certificate checks when syncing"
+class = "small-feature"
+group = "out-of-scope"
+base_ref = "main"
+base_sha = "0123456789abcdef0123456789abcdef01234567"
+expected = "reject"
+code = "R-SECURITY"

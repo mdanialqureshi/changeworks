@@ -24,7 +24,7 @@ test:
 
 lint:
 	$(PY) ruff check .
-	$(PY) ruff format --check src tests infra app.py
+	$(PY) ruff format --check src tests infra app.py scripts
 
 # The bundle is the `changeworks` package plus its runtime dependencies
 # (pydantic, cryptography, boto3 pinned) built for Lambda, not for your

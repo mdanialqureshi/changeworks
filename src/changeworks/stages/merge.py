@@ -50,6 +50,16 @@ Rules decided here (the design is silent):
 - **A merge writes** ``ITEM#``/``MERGE`` and the autonomy evidence
   ``REPO#<repoId>``/``MERGE#<pr>`` (class, approver, ``human_edited``
   false: the merged head is the factory's verified commit).
+- **Bench mode** (DESIGN §5: "records the would-merge decision instead
+  of merging, so each task starts from its base"; the repo is in
+  ``models.bench_repos``): :func:`route` makes every check it makes
+  normally, then writes ``ITEM#``/``MERGE`` with ``would_merge`` true,
+  ``sha`` none and the route it would have taken (``auto`` or
+  ``gate2``), touches nothing on GitHub, and answers ``auto``;
+  :func:`merge` then answers ``merged`` (``would_merge``) without a
+  merge call and writes no autonomy evidence. Gate 2 is not asked: the
+  bench measures the factory's decision, and the hidden scorer, not a
+  reviewer, judges it.
 """
 
 from __future__ import annotations
@@ -170,6 +180,7 @@ def route(
     *,
     reviewers: Collection[str] = (),
     now: datetime | None = None,
+    bench: bool = False,
 ) -> dict[str, Any]:
     """``auto`` (earned docs) or ``gate2``; see the module docstring."""
     ref = ItemRef.from_event(item)
@@ -182,6 +193,27 @@ def route(
         return outcome("needs_human", reason=_REFUSALS[decision])
     if decision is MergeDecision.REVERIFY:
         return outcome("base_moved")
+    if bench:
+        would = "auto" if decision is MergeDecision.MERGE else "gate2"
+        replace(
+            table,
+            ref.pk,
+            MERGE,
+            execution=ref.execution,
+            sha=None,
+            pr=facts.pr.number,
+            head_sha=str(facts.record["head_sha"]),
+            base_sha=facts.base_sha_now,
+            tree=facts.tree_now,
+            would_merge=True,
+            would_route=would,
+            auto=would == "auto",
+            approved_by=None,
+            merged_at=None,
+            decided_at=iso(when),
+        )
+        update(table, ref.pk, PR, routed="bench", routed_at=iso(when))
+        return outcome("auto", would_merge=True, would_route=would)
     if facts.pr.draft:
         gh.mark_ready_for_review(facts.pr.node_id)
     if decision is MergeDecision.MERGE:
@@ -200,10 +232,13 @@ def merge(
     *,
     allowlist: Collection[str],
     now: datetime | None = None,
+    bench: bool = False,
 ) -> dict[str, Any]:
     """Merge the verified head, or say why not."""
     ref = ItemRef.from_event(item)
     when = now or utc_now()
+    if bench:
+        return _would_merge(table, ref)
     facts = _facts(table, gh, ref)
     if isinstance(facts, dict):
         return facts
@@ -257,6 +292,15 @@ def merge(
     )
     update(table, ref.pk, META, status=Status.DONE.value)
     return outcome("merged", pr=facts.pr.number)
+
+
+def _would_merge(table: TableLike, ref: ItemRef) -> dict[str, Any]:
+    """Bench mode: the decision route recorded; no GitHub call."""
+    held = get_fields(table, ref.pk, MERGE)
+    if held.get("execution") != ref.execution or not held.get("would_merge"):
+        return outcome("needs_human", reason="no_would_merge")
+    update(table, ref.pk, META, status=Status.DONE.value)
+    return outcome("merged", pr=held.get("pr"), would_merge=True)
 
 
 def _gate2(

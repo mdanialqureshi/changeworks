@@ -90,7 +90,7 @@ from changeworks.jobs import (
     subprocess_runner,
     write_json,
 )
-from changeworks.untrusted import delimit
+from changeworks.stages import review as review_stage
 
 CHECK_IMAGE = (
     "ubuntu:24.04@sha256:"
@@ -645,48 +645,18 @@ def _run_holdouts(
 
 # --- review input ------------------------------------------------------------
 
-REVIEW_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["verdict", "findings"],
-    "properties": {
-        "verdict": {"enum": ["approve", "block"]},
-        "findings": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "additionalProperties": False,
-                "required": ["severity", "summary"],
-                "properties": {
-                    "severity": {"enum": ["blocking", "non-blocking"]},
-                    "file": {"type": "string"},
-                    "summary": {"type": "string", "maxLength": 500},
-                },
-            },
-        },
-    },
-}
-
-REVIEW_PREFACE = """\
-Review this patch against its approved spec. Block it only for a
-concrete problem: it does not do what the spec says, it does something
-the spec does not ask for, it weakens a test, or it adds a security
-risk. Return the verdict and findings in the required JSON shape.
-
---- approved spec ---
-"""
+# The review job answers with the record the Review stage parses: one
+# schema and one prompt, both owned by :mod:`changeworks.stages.review`.
+# (A schema of its own here once asked for ``verdict`` and
+# ``non-blocking`` findings, which the stage refuses: every pass would
+# have ended ``needs_human``; found by ``changeworks replay``.)
+REVIEW_SCHEMA: dict[str, Any] = json.loads(review_stage.REVIEW_SCHEMA)
 
 
 def write_review_input(out: Path, spec: str, patch_text: str) -> None:
     """The tool-less review's prompt (patch fenced as data) and schema."""
     out.mkdir(parents=True, exist_ok=True)
-    prompt = (
-        REVIEW_PREFACE
-        + spec.rstrip("\n")
-        + "\n\n--- patch ---\n"
-        + delimit(patch_text, "patch")
-        + "\n"
-    )
+    prompt = review_stage.review_prompt(spec.rstrip("\n"), patch_text)
     (out / "prompt.md").write_text(prompt, encoding="utf-8")
     write_json(out / "schema.json", REVIEW_SCHEMA)
 

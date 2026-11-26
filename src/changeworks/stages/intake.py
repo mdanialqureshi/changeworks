@@ -22,6 +22,9 @@ Rules decided here (the design is silent):
 
 - **factory.toml shape.** ``[factory] check_script`` (default
   ``scripts/check.sh``) and ``protected_paths`` (globs added to §2.4's);
+  the template's shape (``templates/factory.toml``: ``[repo]
+  check_script`` and top-level ``must_not_touch``) is read the same way,
+  and a budget's ``tokens`` is accepted (the engine reads it);
   ``[triage] medium/high`` (Day 17's floor words); ``[budgets.<class>]``
   with ``files``, ``lines``, ``turns`` (≤40), ``minutes`` (≤30), ``usd``
   (≤0.25) and ``ci_rounds`` (≤2), each capped by §2.6. Unknown tables
@@ -135,6 +138,7 @@ class ClassBudget(BaseModel):
 
     files: int = Field(default=10, ge=1)
     lines: int = Field(default=400, ge=1)
+    tokens: int | None = Field(default=None, ge=1)  # the engine's, §3
     turns: int = Field(default=40, ge=1, le=40)
     minutes: int = Field(default=30, ge=1, le=30)
     usd: Decimal = Field(default=Decimal("0.25"), gt=0, le=Decimal("0.25"))
@@ -156,11 +160,19 @@ class Policy(BaseModel):
         try:
             data = tomllib.loads(text, parse_float=Decimal)
             factory = data.get("factory", {})
-            if not isinstance(factory, dict):
-                raise PolicyError("[factory] must be a table")
+            repo = data.get("repo", {})
+            if not isinstance(factory, dict) or not isinstance(repo, dict):
+                raise PolicyError("[factory] and [repo] must be tables")
+            own = factory.get("protected_paths", [])
+            extra = data.get("must_not_touch", [])
+            if not isinstance(own, list) or not isinstance(extra, list):
+                raise PolicyError("protected paths must be lists")
             policy = cls(
-                check_script=factory.get("check_script", "scripts/check.sh"),
-                protected_paths=factory.get("protected_paths", ()),
+                check_script=factory.get(
+                    "check_script",
+                    repo.get("check_script", "scripts/check.sh"),
+                ),
+                protected_paths=(*own, *extra),
                 triage=data.get("triage", {}),
                 budgets=data.get("budgets", {}),
             )

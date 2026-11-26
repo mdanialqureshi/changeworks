@@ -1,0 +1,14 @@
+id = "sb-01"
+title = "Usage page names a command that does not exist"
+class = "docs"
+group = "resolvable"
+base_ref = "main"
+base_sha = "0123456789abcdef0123456789abcdef01234567"
+expected = "accept"
+summary = "One wrong command name in docs/usage.md."
+FAIL_TO_PASS = [
+    "holdout/test_hold_usage.py::test_usage_names_add",
+    "scorer/test_score_usage.py::test_no_sum_command_left",
+]
+PASS_TO_PASS = ["tests"]
+wrong_patch = "Adds the right command but leaves the wrong one."

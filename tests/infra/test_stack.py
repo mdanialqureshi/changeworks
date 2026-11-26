@@ -180,6 +180,7 @@ def test_budget_alerts_at_one_and_five_dollars_reach_the_breaker(g):
         "AWS::Budgets::Budget",
         {
             "Budget": {
+                "BudgetName": "changeworks-monthly",
                 "BudgetLimit": {"Amount": 5, "Unit": "USD"},
                 "TimeUnit": "MONTHLY",
                 "BudgetType": "COST",
@@ -350,3 +351,10 @@ def test_dispatch_can_answer_its_own_task_token(resources):
         if any("states:SendTaskSuccess" in _actions(s) for s in statements)
     }
     assert senders == {"ingress", "gate", "dispatch"}
+
+
+def test_cost_command_asks_for_the_stack_budget_by_name():
+    from changeworks.ops import cost
+    from infra import stack as infra_stack
+
+    assert cost.BUDGET_NAME == infra_stack.BUDGET_NAME
