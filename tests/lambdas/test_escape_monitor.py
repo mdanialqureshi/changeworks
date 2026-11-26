@@ -221,3 +221,141 @@ def test_the_monitor_reads_repos_by_partition_never_by_scan(any_table) -> None:
     any_table.put({"pk": "HOLDOUT#7", "sk": "SET#LATEST", "tests": "secret"})
     keys = {(i["pk"], i["sk"]) for i in repo_items(any_table)}
     assert keys == {("REPO#7", "INSTALL"), ("REPO#7", "MERGE#12")}
+
+
+# --- the alarm metrics (§2.7) --------------------------------------------------
+
+
+def metered(table: TableLike, gh: MergesGitHub, **kwargs) -> tuple[dict, list]:
+    sent: list[dict[str, Any]] = []
+    result = monitor.run(
+        table=table,
+        scan=lambda: scan(table),
+        gh=lambda keys: gh,
+        params=params(models={"bench_docs_escapes": 0}),
+        now=lambda: NOW,
+        metric=lambda values: sent.append(dict(values)),
+        **kwargs,
+    )
+    return result, sent
+
+
+def test_losing_earned_docs_sends_autonomy_revoked() -> None:
+    table = Table()
+    install(table)
+    seed_state(table, ["docs"])
+    factory_merge(table, 5, days_ago=10)
+    result, sent = metered(table, MergesGitHub([revert(5, days_ago=2)]))
+    assert result["repos"][str(REPO_ID)]["auto_merge_lost"] is True
+    assert sent == [{"AutonomyRevoked": 1}]
+    # the next day nothing more is lost, so nothing is sent
+    _, sent = metered(table, MergesGitHub([revert(5, days_ago=2)]))
+    assert sent == []
+
+
+def test_a_supervised_repo_restarting_its_count_is_not_a_revocation() -> None:
+    # below L3 a supervised repo is "revoked" every day: nothing was earned
+    for state in ([], None):
+        table = Table()
+        install(table, level=2)
+        if state is not None:
+            seed_state(table, state)
+        result, sent = metered(table, MergesGitHub([]))
+        assert result["repos"][str(REPO_ID)]["auto_merge_lost"] is False
+        assert sent == []
+
+
+def token(table: TableLike, gate: str, execution: str, days: float, **extra):
+    from changeworks.stages import item_pk, token_sk
+
+    repo_id, issue = (int(p) for p in execution.split("-")[1:3])
+    table.put(
+        {
+            "pk": item_pk(repo_id, issue),
+            "sk": token_sk(gate),
+            "execution": execution,
+            "token": "tok",
+            "waiting_since": (NOW - timedelta(days=days))
+            .isoformat()
+            .replace("+00:00", "Z"),
+            **extra,
+        }
+    )
+
+
+def test_approvals_waiting_more_than_three_days_are_counted() -> None:
+    table = Table()
+    token(table, "gate1", "W-501-7-1", days=3.5)  # counts
+    token(table, "gate2", "W-501-8-2", days=4)  # counts
+    token(table, "gate1", "W-501-9-1", days=2.9)  # not yet 3 days
+    token(table, "needs_info", "W-501-10-1", days=6)  # not an approval
+    token(table, "ci", "W-501-11-1", days=6)  # repo CI, not a person
+    token(table, "gate2", "W-501-12-3", days=6)  # an older execution's row
+    token(table, "gate1", "W-501-13-1", days=6, token=None)  # answered
+    token(table, "gate1", "W-501-14-1", days=6)  # execution not running
+    running = [
+        "W-501-7-1",
+        "W-501-8-2",
+        "W-501-9-1",
+        "W-501-10-1",
+        "W-501-11-1",
+        "W-501-12-4",
+        "W-501-13-1",
+        "not-an-item",
+    ]
+    result, sent = metered(table, MergesGitHub([]), running=lambda: running)
+    assert result["approvals_waiting"] == 2
+    assert sent == [{"ApprovalsWaiting": 2}]
+
+
+def test_no_stale_approval_sends_nothing() -> None:
+    table = Table()
+    token(table, "gate1", "W-501-7-1", days=1)
+    result, sent = metered(
+        table, MergesGitHub([]), running=lambda: ["W-501-7-1"]
+    )
+    assert result["approvals_waiting"] == 0
+    assert sent == []
+
+
+def test_listing_executions_failing_is_reported_not_raised() -> None:
+    table = Table()
+    install(table)
+    seed_state(table, ["docs"])
+    factory_merge(table, 5, days_ago=10)
+
+    def broken():
+        raise RuntimeError("throttled")
+
+    result, sent = metered(
+        table, MergesGitHub([revert(5, days_ago=2)]), running=broken
+    )
+    assert result["approvals_waiting"] == {"error": "RuntimeError"}
+    assert sent == [{"AutonomyRevoked": 1}]
+
+
+def test_running_executions_pages_through_running_only() -> None:
+    calls: list[dict[str, Any]] = []
+
+    class Paginator:
+        def paginate(self, **kwargs):
+            calls.append(kwargs)
+            yield {"executions": [{"name": "W-1-2-1"}]}
+            yield {"executions": [{"name": "W-1-3-1"}]}
+
+    class Sfn:
+        def get_paginator(self, name: str) -> Paginator:
+            assert name == "list_executions"
+            return Paginator()
+
+    names = list(monitor.running_executions(Sfn(), "arn:machine"))
+    assert names == ["W-1-2-1", "W-1-3-1"]
+    assert calls == [
+        {"stateMachineArn": "arn:machine", "statusFilter": "RUNNING"}
+    ]
+
+
+def test_the_alarm_metrics_are_known_metrics() -> None:
+    from changeworks.lambdas.common import METRICS
+
+    assert {"ApprovalsWaiting", "AutonomyRevoked"} <= set(METRICS)

@@ -83,7 +83,11 @@ SECRET_READERS: dict[str, tuple[str, ...]] = {
     "monitor": ("app-key",),
 }
 
-#: The ten metrics of §2.7, by EMF name and unit.
+#: The ten metrics of §2.7, by EMF name and unit, then the two that only
+#: the escape monitor emits for its alarms (``ApprovalsWaiting``: human
+#: gates waiting more than 3 days; ``AutonomyRevoked``: repos that lost
+#: earned auto-merge). Those two are sent only when non-zero, so they use
+#: a few metric-hours a month (custom metrics bill by the hour).
 METRICS: dict[str, str] = {
     "RunsStarted": "Count",
     "Merged": "Count",
@@ -95,6 +99,8 @@ METRICS: dict[str, str] = {
     "CacheReadRatio": "None",
     "JobMinutes": "None",
     "VerifyFailures": "Count",
+    "ApprovalsWaiting": "Count",
+    "AutonomyRevoked": "Count",
 }
 
 

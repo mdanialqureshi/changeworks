@@ -42,3 +42,17 @@ The handlers are tested offline against the in-memory table, moto (DynamoDB, SSM
 | 2.10 | Function URL events: `requestContext.http.method`, lower-case headers and `isBase64Encoded` bodies as the handlers read them | Event shapes are hand-made | pending |
 | 2.11 | The escape monitor's `list_merged_pulls` sees `Reverts owner/repo#n` and `regression-of #n` in real revert PR bodies | Regexes tested on hand-made bodies | pending |
 | 2.12 | The think job: `claude -p --tools "" --allowedTools "" --json-schema` returns `structured_output` with no tool available, and `report` posts it | Same open question as 1.2, for the think stage | pending |
+
+## Build test #3: the dashboard and alarms on AWS (M0b)
+
+`tests/infra/test_observe.py` checks the synthesized templates: the `changeworks` dashboard, the six alarms (five in `Changeworks`, `changeworks-breaker-fired` in `ChangeworksGuard`), the warn topic's fixed name and policy, and the always-free counts (6 of 10 alarm metrics, 1 of 3 dashboards, 31 of 50 metrics on it; limits read on the CloudWatch pricing page on 25 Nov 2026). These need an account:
+
+| # | Check | Why it's open | Result |
+|---|---|---|---|
+| 3.1 | Every alarm reaches the warn topic: `aws cloudwatch set-alarm-state --alarm-name <name> --state-value ALARM --state-reason test` for each of the six, and the `alert_email` gets six messages | The topic policy replaces SNS's default one; the `cloudwatch.amazonaws.com` statement (conditions `aws:SourceAccount` and `aws:SourceArn` `…:alarm:changeworks-*`) is our reading of the docs | pending |
+| 3.2 | Renaming the topics to `changeworks-warn` and `changeworks-trip` on an already-deployed guard stack replaces them: the Budget's two notifications point at the new ARNs and the email subscriptions are confirmed again | CloudFormation replaces a topic whose name changes | pending |
+| 3.3 | A 1-day alarm fires during the day the threshold is passed (not only after midnight UTC), and goes back to OK the next day with no data (`notBreaching`) | How CloudWatch aligns and evaluates a 86,400 s period was not testable offline | pending |
+| 3.4 | `ApprovalsWaiting` and `AutonomyRevoked` appear in the `Changeworks` namespace, with no dimensions, after a monitor run that has something to report (seed a `TOKEN#gate1` row with `waiting_since` 4 days back on a running execution) | Only the EMF line is tested; the monitor's `states:ListExecutions` grant and the paginator are tested against fakes | pending |
+| 3.5 | `changeworks-breaker-fired` goes to ALARM within about 10 minutes of the breaker running (the M0b breaker test) | Lambda `Invocations` arrive with a delay; the alarm uses 5-minute periods | pending |
+| 3.6 | The dashboard renders: every widget has data after a smoke run, and the alarm widget shows the guard stack's alarm, which it names by ARN | Widget JSON is tested, not the console | pending |
+| 3.7 | After a month, Billing > Free Tier shows CloudWatch alarms, dashboards and custom metrics inside the always-free allowance, on the Free plan as well as the Paid plan | The pricing page doesn't mention the Free plan; custom metrics bill by the metric-hour, so 12 metric names stay under the 10 free metric-months unless runs happen in nearly every hour of the month | pending |

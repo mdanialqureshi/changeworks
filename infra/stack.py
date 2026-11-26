@@ -1,15 +1,26 @@
 """The Changeworks control plane as two CDK stacks (DESIGN §2.1, §2.6).
 
-`ChangeworksGuard` holds the Budget, its SNS topics and the breaker. It is
-deployed first and alone (owner step B, §8), so the $1 and $5 alerts
-exist before anything that could cost money. `Changeworks` holds the rest
-in three groups: the constructs `State`, `Pipeline` and `Guard`.
+`ChangeworksGuard` holds the Budget, its SNS topics, the breaker and the
+"breaker fired" alarm. It is deployed first and alone (owner step B, §8),
+so the $1 and $5 alerts exist before anything that could cost money.
+`Changeworks` holds the rest in four groups: the constructs `State`,
+`Pipeline`, `Guard` and `Observe` (the dashboard and the other alarms,
+§2.7).
 
 DESIGN §2.8 sketches core, pipeline and observe stacks. They are not
 split further, and the two stacks share no CloudFormation references:
 the breaker finds the ingress function, the pause parameter and the state
-machine by their fixed names. So either stack deploys or destroys on its
-own, in any order.
+machine by their fixed names, and the alarms in `Changeworks` find the
+warn topic by its fixed name (`changeworks-warn`). So either stack
+deploys or destroys on its own, in any order.
+
+Observability stays inside CloudWatch's always-free allowance (the
+pricing page, read 25 Nov 2026): 10 standard-resolution alarm metrics
+(six used: one alarm per metric, no metric math), 3 dashboards of up
+to 50 metrics (one used, 31 metrics) and 10 custom metrics, billed by
+the metric-hour (the ten EMF metrics of §2.7, sent only when something
+happens, plus two the escape monitor sends only when non-zero). A test
+counts them.
 
 What the stack holds and what it never holds:
 - no VPC, NAT, ECR, Fargate or S3 (Route A; §2.1 "Dropped");
@@ -29,7 +40,10 @@ Context the stack reads (`cdk.json` or `-c key=value`):
   repo, read from GitHub in M0b (`scripts/subject.py`). Without them the
   stack deploys with no callback role: nothing on GitHub can call back.
 - `alert_email`: optional (guard stack); gets both budget alerts by
-  email as well as the breaker.
+  email as well as the breaker, and every alarm (they publish to the
+  warn topic).
+- `alarm_daily_list_usd`: the daily list-price cost above which the
+  `changeworks-daily-list-cost` alarm fires; default 1 (USD).
 """
 
 from typing import Any
@@ -43,6 +57,12 @@ from aws_cdk import (
 )
 from aws_cdk import (
     aws_budgets as budgets,
+)
+from aws_cdk import (
+    aws_cloudwatch as cw,
+)
+from aws_cdk import (
+    aws_cloudwatch_actions as cw_actions,
 )
 from aws_cdk import (
     aws_dynamodb as dynamodb,
@@ -76,6 +96,7 @@ from aws_cdk import (
 )
 from constructs import Construct
 
+from changeworks.lambdas.common import NAMESPACE
 from changeworks.pipeline.asl import ROLES, definition
 
 PREFIX = "/changeworks"
@@ -86,6 +107,21 @@ FUNCTION_PREFIX = "changeworks-"  # fixed names: the breaker and CLI find
 #: functions without cross-stack references
 RUNTIME = lambda_.Runtime.PYTHON_3_14
 ARCH = lambda_.Architecture.ARM_64
+
+#: Fixed names (§2.7): the alarms in `Changeworks` publish to the warn
+#: topic by name, and the CLI finds the dashboard and alarms by name.
+WARN_TOPIC = "changeworks-warn"
+TRIP_TOPIC = "changeworks-trip"
+DASHBOARD = "changeworks"
+ALARM_PREFIX = "changeworks-"
+DAILY_LIST_USD = 1.0  # default of `alarm_daily_list_usd`
+
+#: CloudWatch's always-free allowance (aws.amazon.com/cloudwatch/pricing,
+#: read 25 Nov 2026). Custom metrics are metric-months, billed by the hour.
+FREE_ALARM_METRICS = 10  # standard resolution, metrics listed directly
+FREE_DASHBOARDS = 3
+FREE_DASHBOARD_METRICS = 50  # per dashboard
+FREE_CUSTOM_METRICS = 10
 
 #: Which functions may read which secret (§2.4 "Credentials").
 SECRET_READERS = {
@@ -210,7 +246,15 @@ class Pipeline(Construct):
                     resources=["*"],
                 )
             )
-        for role in ("ingress", "dispatch", "gate"):
+        # the escape monitor lists running executions to find approvals
+        # waiting more than 3 days (§2.7); it reads, never stops, them
+        fn["monitor"].add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["states:ListExecutions"],
+                resources=[self.machine_arn],
+            )
+        )
+        for role in ("ingress", "dispatch", "gate", "monitor"):
             fn[role].add_environment("STATE_MACHINE", self.machine_arn)
         # the two public doors, each capped above
         self.ingress_url = fn["ingress"].add_function_url(
@@ -365,6 +409,294 @@ class Guard(Construct):
             )
 
 
+def _alarm(
+    scope: Construct,
+    cid: str,
+    *,
+    name: str,
+    metric: cw.IMetric,
+    threshold: float,
+    action: cw.IAlarmAction,
+    description: str,
+) -> cw.Alarm:
+    """One alarm: above ``threshold`` in one period, quiet when idle.
+
+    Missing data is not breaching: the EMF metrics are sent only when
+    something happens, so an idle account has no data and no alarm.
+    """
+    alarm = cw.Alarm(
+        scope,
+        cid,
+        alarm_name=f"{ALARM_PREFIX}{name}",
+        alarm_description=description,
+        metric=metric,
+        threshold=threshold,
+        comparison_operator=cw.ComparisonOperator.GREATER_THAN_THRESHOLD,
+        evaluation_periods=1,
+        datapoints_to_alarm=1,
+        treat_missing_data=cw.TreatMissingData.NOT_BREACHING,
+    )
+    alarm.add_alarm_action(action)
+    return alarm
+
+
+def daily_list_usd(value: Any) -> float:
+    """The `alarm_daily_list_usd` context value: a positive number."""
+    if value is None:
+        return DAILY_LIST_USD
+    try:
+        usd = float(value)
+    except TypeError, ValueError:
+        usd = 0.0
+    if not usd > 0 or usd == float("inf"):
+        raise ValueError(
+            f"alarm_daily_list_usd must be a positive number of USD: {value!r}"
+        )
+    return usd
+
+
+class Observe(Construct):
+    """The dashboard and five of the six alarms of §2.7.
+
+    The sixth, "breaker fired", lives in the guard stack beside the
+    breaker. Every alarm here publishes to the guard stack's warn topic,
+    found by its fixed name: no CloudFormation reference crosses stacks.
+
+    | alarm | metric | statistic, period | fires when |
+    |---|---|---|---|
+    | daily-list-cost | `ListCostUsd` | Sum, 1 day | > `alarm_daily_list_usd` |
+    | failed | `Failed` | Sum, 1 day | > 0 |
+    | throttled | `Throttled` | Sum, 1 day | > 6 |
+    | approvals-waiting | `ApprovalsWaiting` | Maximum, 1 day | > 0 |
+    | autonomy-revoked | `AutonomyRevoked` | Sum, 1 day | > 0 |
+    """
+
+    def __init__(
+        self,
+        scope: Construct,
+        cid: str,
+        *,
+        pipeline: Pipeline,
+        list_usd: float,
+    ) -> None:
+        super().__init__(scope, cid)
+        stack = Stack.of(self)
+        warn = sns.Topic.from_topic_arn(
+            self, "Warn", stack.format_arn(service="sns", resource=WARN_TOPIC)
+        )
+        action = cw_actions.SnsAction(warn)
+        day = Duration.days(1)
+        hour = Duration.hours(1)
+
+        def emf(
+            name: str, statistic: str = "Sum", *, label: bool = True
+        ) -> cw.Metric:
+            # an alarm's metric carries no label, so the alarm lists the
+            # metric directly (no metric-data query)
+            return cw.Metric(
+                namespace=NAMESPACE,
+                metric_name=name,
+                statistic=statistic,
+                period=day,
+                label=name if label else None,
+            )
+
+        specs = (
+            (
+                "DailyListCost",
+                "daily-list-cost",
+                emf("ListCostUsd", label=False),
+                list_usd,
+                (
+                    f"List-price cost above ${list_usd:g} in a day (§2.7). "
+                    "list_usd is reported, never enforced: check the route "
+                    "with `changeworks cost`."
+                ),
+            ),
+            (
+                "Failed",
+                "failed",
+                emf("Failed", label=False),
+                0,
+                "An item ended failed today (§2.7). Read its RUN# record.",
+            ),
+            (
+                "Throttled",
+                "throttled",
+                emf("Throttled", label=False),
+                6,
+                (
+                    "More than 6 throttled runs today: plan limits (§2.2 "
+                    "step 6). Runs wait and retry; consider pausing."
+                ),
+            ),
+            (
+                "ApprovalsWaiting",
+                "approvals-waiting",
+                emf("ApprovalsWaiting", "Maximum", label=False),
+                0,
+                (
+                    "A Gate 1 or Gate 2 approval has waited more than 3 "
+                    "days (escape monitor, daily). It times out at 7 days."
+                ),
+            ),
+            (
+                "AutonomyRevoked",
+                "autonomy-revoked",
+                emf("AutonomyRevoked", label=False),
+                0,
+                (
+                    "A repo lost earned auto-merge (§2.3): an escape, "
+                    "readiness below L3, or a new engine, model, prompt or "
+                    "route."
+                ),
+            ),
+        )
+        self.alarms = [
+            _alarm(
+                self,
+                alarm_id,
+                name=name,
+                metric=metric,
+                threshold=threshold,
+                action=action,
+                description=description,
+            )
+            for alarm_id, name, metric, threshold, description in specs
+        ]
+        breaker_alarm = cw.Alarm.from_alarm_arn(
+            self,
+            "BreakerFired",
+            stack.format_arn(
+                service="cloudwatch",
+                resource="alarm",
+                resource_name=f"{ALARM_PREFIX}breaker-fired",
+                arn_format=ArnFormat.COLON_RESOURCE_NAME,
+            ),
+        )
+
+        fn = pipeline.functions
+        machine = pipeline.machine
+        breaker = {
+            "namespace": "AWS/Lambda",
+            "dimensions_map": {"FunctionName": f"{FUNCTION_PREFIX}breaker"},
+            "statistic": "Sum",
+            "period": hour,
+        }
+        self.dashboard = cw.Dashboard(
+            self,
+            "Dashboard",
+            dashboard_name=DASHBOARD,
+            default_interval=Duration.days(14),
+        )
+        self.dashboard.add_widgets(
+            cw.TextWidget(
+                markdown=(
+                    "# Changeworks\n"
+                    "EMF metrics (namespace `Changeworks`) are daily sums; "
+                    "AWS metrics are hourly. Alarms publish to the "
+                    f"`{WARN_TOPIC}` topic (DESIGN §2.7)."
+                ),
+                width=24,
+                height=2,
+            )
+        )
+        self.dashboard.add_widgets(
+            cw.GraphWidget(
+                title="Runs per day",
+                left=[
+                    emf(name)
+                    for name in (
+                        "RunsStarted",
+                        "Merged",
+                        "NeedsHuman",
+                        "Failed",
+                        "Throttled",
+                    )
+                ],
+                width=12,
+            ),
+            cw.GraphWidget(
+                title="List cost per day (USD)",
+                left=[emf("ListCostUsd")],
+                left_annotations=[
+                    cw.HorizontalAnnotation(value=list_usd, label="alarm")
+                ],
+                width=6,
+            ),
+            cw.GraphWidget(
+                title="Output tokens per day",
+                left=[emf("OutputTokens")],
+                width=6,
+            ),
+        )
+        self.dashboard.add_widgets(
+            cw.GraphWidget(
+                title="Cache-read ratio (daily average)",
+                left=[emf("CacheReadRatio", "Average")],
+                left_y_axis=cw.YAxisProps(min=0, max=1),
+                width=6,
+            ),
+            cw.GraphWidget(
+                title="Job minutes per day",
+                left=[emf("JobMinutes")],
+                width=6,
+            ),
+            cw.GraphWidget(
+                title="Verify failures per day",
+                left=[emf("VerifyFailures")],
+                width=6,
+            ),
+            cw.GraphWidget(
+                title="Alarm signals",
+                left=[
+                    emf("ApprovalsWaiting", "Maximum"),
+                    emf("AutonomyRevoked"),
+                ],
+                right=[
+                    cw.Metric(
+                        metric_name="Invocations",
+                        label="breaker invocations",
+                        **breaker,
+                    )
+                ],
+                width=6,
+            ),
+        )
+        self.dashboard.add_widgets(
+            cw.GraphWidget(
+                title="Item executions per hour",
+                left=[
+                    machine.metric_started(period=hour, label="started"),
+                    machine.metric_succeeded(period=hour, label="succeeded"),
+                    machine.metric_failed(period=hour, label="failed"),
+                    machine.metric_timed_out(period=hour, label="timed out"),
+                ],
+                width=12,
+            ),
+            cw.GraphWidget(
+                title="Lambda errors per hour",
+                left=[
+                    *(
+                        fn[role].metric_errors(period=hour, label=role)
+                        for role in sorted(fn)
+                    ),
+                    cw.Metric(
+                        metric_name="Errors", label="breaker", **breaker
+                    ),
+                ],
+                width=12,
+            ),
+        )
+        self.dashboard.add_widgets(
+            cw.AlarmStatusWidget(
+                title="Alarms",
+                alarms=[*self.alarms, breaker_alarm],
+                width=24,
+            )
+        )
+
+
 def _alert(amount: int, topic_arn: str) -> Any:
     return budgets.CfnBudget.NotificationWithSubscribersProperty(
         notification=budgets.CfnBudget.NotificationProperty(
@@ -398,8 +730,10 @@ class GuardStack(Stack):
         alert_email = self.node.try_get_context("alert_email")
         # two topics, so only the $5 alert can trip the breaker: the
         # Budgets message is free text, and parsing it would be fragile
-        warn = self._topic("WarnAlerts")
-        trip = self._topic("BreakerAlerts")
+        # The warn topic also takes the alarms (§2.7): its fixed name is
+        # how the alarms in the other stack find it.
+        warn = self._topic("WarnAlerts", WARN_TOPIC, alarms=f"{ALARM_PREFIX}*")
+        trip = self._topic("BreakerAlerts", TRIP_TOPIC)
         log = logs.LogGroup(
             self,
             "Logs-breaker",
@@ -498,22 +832,66 @@ class GuardStack(Stack):
                 ],
             )
         )
+        # §2.7 "breaker fired": here, beside the breaker, so it exists
+        # from owner step B and needs no name to find either end
+        self.breaker_alarm = _alarm(
+            self,
+            "BreakerFired",
+            name="breaker-fired",
+            metric=breaker.metric_invocations(
+                statistic="Sum", period=Duration.minutes(5)
+            ),
+            threshold=0,
+            action=cw_actions.SnsAction(warn),
+            description=(
+                "The breaker ran: the $5 Budgets alert fired, ingress is "
+                "capped at 0, pause is set and open executions stopped "
+                "(§2.6, RUNBOOK)."
+            ),
+        )
         CfnOutput(self, "WarnTopicArn", value=warn.topic_arn)
         CfnOutput(self, "BreakerTopicArn", value=trip.topic_arn)
 
-    def _topic(self, cid: str) -> sns.Topic:
-        """A topic only this account's Budgets may publish to."""
-        topic = sns.Topic(self, cid)
+    def _topic(
+        self, cid: str, name: str, *, alarms: str | None = None
+    ) -> sns.Topic:
+        """A topic only this account's Budgets may publish to, and, with
+        ``alarms``, this account's CloudWatch alarms of that name pattern.
+
+        The topic policy replaces SNS's default one, so CloudWatch needs
+        its own statement.
+        """
+        topic = sns.Topic(self, cid, topic_name=name)
+        account = {"StringEquals": {"aws:SourceAccount": self.account}}
         topic.add_to_resource_policy(
             iam.PolicyStatement(
                 principals=[iam.ServicePrincipal("budgets.amazonaws.com")],
                 actions=["sns:Publish"],
                 resources=[topic.topic_arn],
-                conditions={
-                    "StringEquals": {"aws:SourceAccount": self.account}
-                },
+                conditions=account,
             )
         )
+        if alarms:
+            topic.add_to_resource_policy(
+                iam.PolicyStatement(
+                    principals=[
+                        iam.ServicePrincipal("cloudwatch.amazonaws.com")
+                    ],
+                    actions=["sns:Publish"],
+                    resources=[topic.topic_arn],
+                    conditions={
+                        **account,
+                        "ArnLike": {
+                            "aws:SourceArn": self.format_arn(
+                                service="cloudwatch",
+                                resource="alarm",
+                                resource_name=alarms,
+                                arn_format=ArnFormat.COLON_RESOURCE_NAME,
+                            )
+                        },
+                    },
+                )
+            )
         return topic
 
 
@@ -536,6 +914,14 @@ class ChangeworksStack(Stack):
         state = State(self, "State")
         pipeline = Pipeline(self, "Pipeline", state=state, code=code)
         Guard(self, "Guard", pipeline=pipeline, subjects=list(subjects))
+        Observe(
+            self,
+            "Observe",
+            pipeline=pipeline,
+            list_usd=daily_list_usd(
+                self.node.try_get_context("alarm_daily_list_usd")
+            ),
+        )
         CfnOutput(self, "IngressUrl", value=pipeline.ingress_url.url)
         CfnOutput(self, "HoldoutUrl", value=pipeline.holdout_url.url)
         CfnOutput(self, "TableName", value=state.table.table_name)

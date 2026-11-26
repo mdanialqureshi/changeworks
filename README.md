@@ -240,7 +240,7 @@ Every Actions run is followed at once by a `store` step that writes the job's ou
 
 **Protected paths** (`.github/**`, `.claude/**`, `.mcp.json`, `CLAUDE.md`, `factory.toml`, lockfiles, infra) are code-owned, listed in `must_not_touch` and refused by diff policy. Any item that names one is refused as `R-HIGH-RISK`.
 
-The full threat table, mapped to OWASP's agentic top 10, is in `SECURITY.md`. The incident steps are in [`RUNBOOK.md`](RUNBOOK.md).
+The full threat table, mapped to the 2026 OWASP Top 10 for Agentic Applications, is in [`SECURITY.md`](SECURITY.md). The incident steps are in [`RUNBOOK.md`](RUNBOOK.md).
 
 ---
 

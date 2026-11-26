@@ -244,7 +244,20 @@ def test_emit_writes_one_emf_line() -> None:
 
 
 def test_the_ten_metrics_of_the_design() -> None:
-    assert len(METRICS) == 10
+    # §2.7's ten, then the escape monitor's two alarm metrics
+    assert list(METRICS)[:10] == [
+        "RunsStarted",
+        "Merged",
+        "NeedsHuman",
+        "Failed",
+        "Throttled",
+        "ListCostUsd",
+        "OutputTokens",
+        "CacheReadRatio",
+        "JobMinutes",
+        "VerifyFailures",
+    ]
+    assert list(METRICS)[10:] == ["ApprovalsWaiting", "AutonomyRevoked"]
 
 
 def test_stage_keys_carry_no_payload() -> None:

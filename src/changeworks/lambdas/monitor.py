@@ -25,12 +25,30 @@ Rules decided here (the design is silent):
 - **Paused**: revocations still apply; nothing is earned.
 - **One repo's failure** (GitHub unreachable, a bad record) is logged
   by type and the other repos still run; the result lists it.
+
+Two alarm metrics (§2.7), sent only when non-zero:
+
+- ``AutonomyRevoked``: repos whose ``auto_merge`` was not empty before
+  this run and is empty after it. A supervised repo's count restarting
+  (a repo below L3 is "revoked" again every day) is not a revocation of
+  anything earned, so it is not counted.
+- ``ApprovalsWaiting``: human approvals (Gate 1 and Gate 2) waiting more
+  than 3 days. The state machine's ``RUNNING`` executions are the list of
+  open items (the execution name is ``W-<repoId>-<issue>-<n>``); for
+  each, the gate's ``TOKEN#gate1`` / ``TOKEN#gate2`` row counts if it
+  still holds a token for that execution and its ``waiting_since`` is
+  more than 3 days old. ``needs_info`` waits for the issue's author, not
+  an approver, and ``ci`` for repo CI, so neither counts. The monitor
+  runs daily, so an approval is reported between 3 and 4 days old.
+  If the executions cannot be listed, the result says so and nothing
+  is sent for this metric.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from pydantic import ValidationError
@@ -44,8 +62,10 @@ from changeworks.stages import (
     LATEST,
     get_fields,
     iso,
+    item_pk,
     ready_pk,
     repo_pk,
+    token_sk,
     update,
 )
 from changeworks.state.autonomy import (
@@ -60,6 +80,10 @@ from changeworks.state.table import TableLike
 
 INSTALL = "INSTALL"
 ENGINE = "claude-code"
+#: The human approval gates (§2.3) and how long one may wait unreported.
+APPROVAL_GATES = ("gate1", "gate2")
+APPROVAL_STALE = timedelta(days=3)
+_EXECUTION = re.compile(r"W-(\d+)-(\d+)-\d+")
 
 
 def fingerprint(params: Any) -> Fingerprint:
@@ -93,7 +117,14 @@ def run(
     gh: Callable[[Mapping[str, Any]], Any],
     params: Any,
     now: Callable[[], datetime] = common.utc_now,
+    running: Callable[[], Iterable[str]] | None = None,
+    metric: Callable[..., Any] = common.emit,
 ) -> dict[str, Any]:
+    """Check every repo, then send the alarm metrics.
+
+    ``running`` lists the names of the state machine's running
+    executions; without it, approvals are not checked.
+    """
     when = now()
     paused = common.killswitch(params).is_paused()
     current = fingerprint(params)
@@ -129,7 +160,61 @@ def run(
             )
         except Exception as exc:  # noqa: BLE001 - the others still run
             done[str(repo_id)] = {"error": type(exc).__name__}
-    return {"repos": done}
+    result: dict[str, Any] = {"repos": done}
+    values: dict[str, int] = {}
+    lost = sum(1 for r in done.values() if r.get("auto_merge_lost"))
+    if lost:
+        values["AutonomyRevoked"] = lost
+    if running is not None:
+        try:
+            waiting = approvals_waiting(table, running(), when)
+        except Exception as exc:  # noqa: BLE001 - the escapes still count
+            result["approvals_waiting"] = {"error": type(exc).__name__}
+        else:
+            result["approvals_waiting"] = waiting
+            if waiting:
+                values["ApprovalsWaiting"] = waiting
+    if values:
+        metric(values)
+    return result
+
+
+def approvals_waiting(
+    table: TableLike, executions: Iterable[str], when: datetime
+) -> int:
+    """Gate 1 and Gate 2 waits older than :data:`APPROVAL_STALE`.
+
+    ``executions`` are running execution names; only a token row that
+    still holds a token for that same execution counts (an answered
+    gate drops its token; an older execution's row names another).
+    """
+    count = 0
+    for name in executions:
+        match = _EXECUTION.fullmatch(str(name))
+        if match is None:
+            continue
+        pk = item_pk(int(match[1]), int(match[2]))
+        for gate in APPROVAL_GATES:
+            held = get_fields(table, pk, token_sk(gate))
+            if held.get("execution") != name or not held.get("token"):
+                continue
+            try:
+                since = datetime.fromisoformat(str(held.get("waiting_since")))
+                stale = when - since > APPROVAL_STALE
+            except TypeError, ValueError:
+                continue  # no usable waiting_since: not counted
+            count += stale
+    return count
+
+
+def running_executions(sfn: Any, machine_arn: str) -> Iterable[str]:
+    """The names of the machine's ``RUNNING`` executions."""
+    pages = sfn.get_paginator("list_executions").paginate(
+        stateMachineArn=machine_arn, statusFilter="RUNNING"
+    )
+    for page in pages:
+        for execution in page.get("executions", []):
+            yield str(execution["name"])
 
 
 def _repo(
@@ -211,6 +296,9 @@ def _repo(
     return {
         "escapes": escapes,
         "auto_merge": list(state.auto_merge),
+        "auto_merge_lost": bool(
+            before is not None and before.auto_merge and not state.auto_merge
+        ),
         "revoked": str(state.revoked_reason)
         if state.revoked_reason and state != before
         else None,
@@ -220,11 +308,15 @@ def _repo(
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     secrets = common.secrets("monitor")
     table = common.table()
+    machine = common.require("STATE_MACHINE")
     result = run(
         table=table,
         scan=lambda: repo_items(table),
         gh=lambda keys: common.github(keys, secrets),
         params=common.params(),
+        running=lambda: running_executions(
+            common.client("stepfunctions"), machine
+        ),
     )
     common.log("monitor", **result)
     return result
