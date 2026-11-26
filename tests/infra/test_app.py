@@ -6,16 +6,16 @@ stack tests build each stack in its own App, so only running app.py
 itself catches it.
 """
 
-import runpy
+import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_app_synthesizes_both_stacks_from_one_bundle(tmp_path, monkeypatch):
+def test_app_synthesizes_both_stacks_from_one_bundle(tmp_path):
     project = tmp_path / "project"
     shutil.copytree(ROOT / "infra", project / "infra")
     shutil.copy(ROOT / "app.py", project / "app.py")
@@ -24,19 +24,30 @@ def test_app_synthesizes_both_stacks_from_one_bundle(tmp_path, monkeypatch):
     bundle.mkdir(parents=True)
     (bundle / "__init__.py").write_text("")
     out = tmp_path / "cdk.out"
-    monkeypatch.setenv("CDK_OUTDIR", str(out))
-    monkeypatch.chdir(project)
-    monkeypatch.syspath_prepend(str(project))
-    runpy.run_path(str(project / "app.py"), run_name="__main__")
+    done = _run_app(project, out)
+    assert done.returncode == 0, done.stderr[-2000:]
     assert (out / "ChangeworksGuard.template.json").is_file()
     assert (out / "Changeworks.template.json").is_file()
 
 
-def test_app_refuses_without_a_bundle(tmp_path, monkeypatch):
+def test_app_refuses_without_a_bundle(tmp_path):
     project = tmp_path / "project"
     shutil.copytree(ROOT / "infra", project / "infra")
     shutil.copy(ROOT / "app.py", project / "app.py")
-    monkeypatch.setenv("CDK_OUTDIR", str(tmp_path / "cdk.out"))
-    monkeypatch.syspath_prepend(str(project))
-    with pytest.raises(SystemExit, match="make bundle"):
-        runpy.run_path(str(project / "app.py"), run_name="__main__")
+    done = _run_app(project, tmp_path / "cdk.out")
+    assert done.returncode != 0
+    assert "make bundle" in done.stderr
+
+
+def _run_app(project: Path, out: Path) -> subprocess.CompletedProcess:
+    """Run app.py as `cdk synth` does: its own process, in the project."""
+    env = {**os.environ, "CDK_OUTDIR": str(out), "PYTHONPATH": str(project)}
+    return subprocess.run(
+        [sys.executable, "app.py"],
+        cwd=project,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
