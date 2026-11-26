@@ -1,0 +1,280 @@
+# Changeworks: the bought baseline (DESIGN §4 "Bought baseline", M1).
+# Install as .github/workflows/baseline.yml on the default branch, with
+# templates/baseline-settings.json at .github/changeworks/. Lint it:
+#   python -m changeworks.workflow_lint .github/workflows/baseline.yml
+# (a workflow that uses claude-code-action is linted in baseline mode).
+#
+# Anthropic's Claude Code GitHub Action on your Claude plan token, with
+# a minimal custom App's token and the factory's lock-down flags. Label
+# an issue `changeworks:baseline` and it opens a draft PR for it. Every
+# run is labelled billing_mode=subscription (run name, step summary and
+# the `changeworks-baseline` artifact that `changeworks baseline record`
+# reads into a ledger M7 compares with the factory's).
+#
+# The action, read on 26 Nov 2026 (public pages only):
+# - github.com/anthropics/claude-code-action/releases (pages 1-2): the
+#   pin is v1.0.275 (12 Nov 2026), commit
+#   4d75e5f390ee76b2e09c1980ecc99ff3a2e088c8, the newest release at least
+#   14 days old (the factory's rule, SECURITY.md ASI04). Its raw files
+#   below were read at that commit. It bundles Claude Code 2.1.323
+#   (base-action/action.yml, src/entrypoints/run.ts); the factory pins
+#   2.1.326, so M7 must state that the binaries differ.
+#   Later releases not in this pin: v1.0.277 (base branch's AGENTS.md on
+#   PRs; deny rules with commas or parentheses kept), v1.0.288 (fork PRs
+#   skipped by default; allow_fork_prs added), v1.0.290 (GITHUB_OUTPUT
+#   restored when the session ends). Read each release's notes before
+#   moving the pin, then re-read action.yml (workflow_lint checks the
+#   inputs against this commit's list).
+#   Included: v1.0.273 made auto mode the default (--allowedTools no
+#   longer a strict list); claude_args below passes --permission-mode
+#   dontAsk, and the last --permission-mode wins.
+# - action.yml at that commit: every input used below exists there
+#   (label_trigger, branch_prefix, claude_code_oauth_token, github_token,
+#   use_commit_signing, settings, claude_args); outputs execution_file,
+#   branch_name, conclusion. A composite action; with github_token set,
+#   src/github/token.ts returns that token before any OIDC request, so
+#   no id-token permission is needed.
+# - docs/setup.md: a custom App needs Contents, Issues and Pull requests
+#   read & write, no account permissions; CLAUDE_CODE_OAUTH_TOKEN comes
+#   from `claude setup-token`.
+# - docs/security.md: only users with write access can trigger it.
+# - docs/capabilities-and-limitations.md: it commits to a branch and
+#   links a prefilled PR page; it does not open the PR, so the step
+#   after it does.
+# - base-action/src/parse-sdk-options.ts: claude_args is shell-parsed;
+#   --setting-sources overrides the default ["user","project","local"];
+#   repeated --allowedTools are merged; --settings and
+#   --strict-mcp-config pass through to the CLI; the action copies its
+#   whole environment to Claude Code (minus ALL_INPUTS and the OIDC
+#   request variables).
+# - base-action/src/setup-claude-code-settings.ts: the `settings` input
+#   (JSON or a file path) is merged into ~/.claude/settings.json (user
+#   scope, so --setting-sources user keeps it) and
+#   enableAllProjectMcpServers is forced true (--strict-mcp-config and
+#   --setting-sources user keep the repo's .mcp.json out anyway).
+# - src/modes/tag/index.ts: the mode passes its own --mcp-config (the
+#   comment and file-ops servers) and --permission-mode before
+#   claude_args, and the last --permission-mode wins; with
+#   use_commit_signing the commits go through the GitHub API
+#   (mcp__github_file_ops__commit_files), not git in the workspace.
+# - src/github/operations/git-config.ts: the App token is written into
+#   .git/config's origin URL for the job (so the settings deny
+#   Read(./.git/**), and the token is revoked when the job ends).
+# - base-action/src/execution-file.ts: execution_file is the run's
+#   messages as a JSON array in $RUNNER_TEMP.
+# actions/create-github-app-token: releases page and v3.3.0's action.yml
+# (12 Oct 2026, 64ab729a6294000f5aa4a4bc0b73d1f32bc45510; the newest
+# release at least 14 days old): client-id, private-key, permission-*;
+# owner and repositories unset = the current repository only; the token
+# is revoked when the job ends unless skip-token-revoke.
+# checkout, setup-uv and upload-artifact: the same pins as
+# templates/changeworks.yml (resolved there on 25 Nov 2026).
+
+name: changeworks-baseline
+run-name: "baseline #${{ github.event.issue.number }} · billing_mode=subscription"
+
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+concurrency:
+  group: changeworks-baseline-${{ github.repository_id }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  UV_VERSION: "0.13.9"
+  MODEL: claude-haiku-5-5
+  MAX_TURNS: "40"
+  BASELINE_ACTION: "anthropics/claude-code-action@4d75e5f390ee76b2e09c1980ecc99ff3a2e088c8"
+  BASELINE_CLAUDE_CODE: "2.1.323"
+
+jobs:
+  baseline:
+    if: github.event.label.name == 'changeworks:baseline'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    # The job's own GITHUB_TOKEN only reads (checkout). Every write goes
+    # through the App token, scoped to this repo and three permissions.
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+
+      - name: uv sync --frozen (before any credential exists)
+        run: uv sync --frozen
+
+      - name: Install the sandbox's dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap socat
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+            'profile bwrap /usr/bin/bwrap flags=(unconfined) {' \
+            '  userns,' '  include if exists <local/bwrap>' '}' \
+            | sudo tee /etc/apparmor.d/bwrap > /dev/null
+          sudo systemctl reload apparmor
+
+      # A settings file that fails to load would leave Claude Code
+      # unlocked: refuse to start unless it parses and holds the lock-down.
+      - name: Check the settings file before any token exists
+        run: |
+          python3 - .github/changeworks/baseline-settings.json <<'PY'
+          import json, sys
+          s = json.load(open(sys.argv[1]))
+          box = s.get("sandbox", {})
+          assert s.get("disableAllHooks") is True, "disableAllHooks"
+          assert box.get("enabled") is True, "sandbox.enabled"
+          assert box.get("failIfUnavailable") is True, "failIfUnavailable"
+          assert box.get("allowUnsandboxedCommands") is False, "unsandboxed"
+          assert isinstance(box.get("network", {}).get("allowedDomains"),
+                            list), "allowedDomains"
+          print("settings: lock-down present")
+          PY
+
+      - name: Mint the App token (this repo; contents, issues, PRs)
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.BASELINE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BASELINE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Claude Code GitHub Action (the only step with the plan token)
+        id: claude
+        uses: anthropics/claude-code-action@4d75e5f390ee76b2e09c1980ecc99ff3a2e088c8 # v1.0.275
+        env:
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+        with:
+          label_trigger: changeworks:baseline
+          branch_prefix: baseline/
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ steps.app.outputs.token }}
+          use_commit_signing: true
+          settings: .github/changeworks/baseline-settings.json
+          claude_args: >-
+            --setting-sources user
+            --strict-mcp-config
+            --permission-mode dontAsk
+            --allowedTools "Read,Glob,Grep,LS,Edit,Write,Bash(uv run pytest *),Bash(uv run ruff check *),Bash(uv run ruff format *),mcp__github_comment__update_claude_comment,mcp__github_file_ops__commit_files,mcp__github_file_ops__delete_files"
+            --disallowedTools "WebFetch,WebSearch"
+            --max-turns ${{ env.MAX_TURNS }}
+            --model ${{ env.MODEL }}
+
+      # The action pushes a branch and links a PR page; this opens the
+      # draft PR itself. No model runs here, and the branch must be ahead.
+      - name: Open the draft PR
+        id: pr
+        if: steps.claude.outcome == 'success' && steps.claude.outputs.branch_name != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ github.event.repository.default_branch }}
+          BRANCH: ${{ steps.claude.outputs.branch_name }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          ahead=$(gh api "repos/$REPO/compare/$BASE...$BRANCH" \
+            --jq .ahead_by 2>/dev/null || echo 0)
+          if [ "${ahead:-0}" -gt 0 ]; then
+            url=$(gh pr create --repo "$REPO" --base "$BASE" \
+              --head "$BRANCH" --draft --title "Baseline for #$ISSUE" \
+              --body "Opened by the bought baseline ($BASELINE_ACTION) for #$ISSUE.")
+            echo "pr=${url##*/}" >> "$GITHUB_OUTPUT"
+            head=$(gh pr view "$url" --repo "$REPO" --json headRefOid \
+              --jq .headRefOid)
+            echo "head_sha=$head" >> "$GITHUB_OUTPUT"
+            echo "opened $url"
+          else
+            echo "no commits on $BRANCH: no pull request"
+          fi
+
+      # Labels only: numbers and names, never the issue, the diff or the
+      # model's words (except a short error text when the run failed).
+      - name: Label the run (billing_mode, engine, model, usage)
+        if: always()
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          CONCLUSION: ${{ steps.claude.outcome }}
+          BRANCH: ${{ steps.claude.outputs.branch_name }}
+          PR: ${{ steps.pr.outputs.pr }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          ISSUE: ${{ github.event.issue.number }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          BILLING_MODE: subscription
+        run: |
+          mkdir -p "$RUNNER_TEMP/changeworks-baseline"
+          python3 - "$RUNNER_TEMP/changeworks-baseline/baseline-run.json" <<'PY'
+          import json, os, sys
+          e = os.environ
+          final = None
+          try:
+              with open(e.get("EXECUTION_FILE") or "", encoding="utf-8") as f:
+                  messages = json.load(f)
+              results = [m for m in messages
+                         if isinstance(m, dict) and m.get("type") == "result"]
+              final = results[-1] if results else None
+          except (OSError, ValueError):
+              pass
+          keep = ("subtype", "is_error", "num_turns", "duration_ms",
+                  "duration_api_ms", "usage", "modelUsage", "api_error_status")
+          result = None
+          if final is not None:
+              result = {k: final[k] for k in keep if k in final}
+              if final.get("is_error"):
+                  said = " ".join(str(x) for x in final.get("errors") or [])
+                  result["error_text"] = (said or str(final.get("result") or ""))[:500]
+          label = {
+              "schema": 1,
+              "engine": "claude-code-action",
+              "action": e["BASELINE_ACTION"],
+              "claude_code": e["BASELINE_CLAUDE_CODE"],
+              "provider": "anthropic",
+              "billing_mode": e["BILLING_MODE"],
+              "model": e["MODEL"],
+              "max_turns": int(e["MAX_TURNS"]),
+              "issue": int(e["ISSUE"]),
+              "run_id": int(e["RUN_ID"]),
+              "run_attempt": int(e["RUN_ATTEMPT"]),
+              "conclusion": e.get("CONCLUSION") or "",
+              "branch": e.get("BRANCH") or "",
+              "pr": int(e["PR"]) if e.get("PR", "").isdigit() else None,
+              "head_sha": e.get("HEAD_SHA") or "",
+              "result": result,
+          }
+          with open(sys.argv[1], "w", encoding="utf-8") as f:
+              json.dump(label, f, indent=2, sort_keys=True)
+          rows = [("billing_mode", label["billing_mode"]),
+                  ("engine", label["engine"]), ("model", label["model"]),
+                  ("max_turns", label["max_turns"]),
+                  ("action", label["action"]),
+                  ("conclusion", label["conclusion"]),
+                  ("pull request", label["pr"] or "none")]
+          with open(e["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write("### Changeworks baseline\n\n| label | value |\n|---|---|\n")
+              f.writelines(f"| {k} | `{v}` |\n" for k, v in rows)
+          PY
+
+      - name: Upload the run's labels
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: changeworks-baseline
+          path: ${{ runner.temp }}/changeworks-baseline/baseline-run.json
+          if-no-files-found: error
+          retention-days: 7

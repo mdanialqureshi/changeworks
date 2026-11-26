@@ -316,7 +316,7 @@ uv sync
 make ready
 ```
 
-`make ready` runs lint and the full test suite (a few minutes; about 2,300 tests). Nothing touches the network or an AWS account: GitHub responses are recorded fixtures, AWS is mocked with moto, and models are scripted.
+`make ready` runs lint and the full test suite (a few minutes; about 2,400 tests). Nothing touches the network or an AWS account: GitHub responses are recorded fixtures, AWS is mocked with moto, and models are scripted.
 
 To walk one work item through every stage locally, with a scripted model and no AWS account:
 
@@ -384,6 +384,7 @@ It runs `cdk destroy --all --force`, deletes the factory's secrets and audits wh
 | `changeworks history --remote` | Exports the ledger as JSONL (also runs weekly) |
 | `changeworks replay <id>` | Runs the stages locally with a scripted model |
 | `changeworks bench` | Runs a frozen bench pass in bench mode (records would-merge instead of merging) |
+| `changeworks baseline record --run <url>` | Adds one run of the bought baseline (`templates/baseline.yml`) to `runs/baseline/` as ledger rows and Day 22 history, engine `claude-code-action`, so `metrics --from` compares it with the factory |
 | `changeworks destroy` | Teardown plus audit (`--audit-only` to just audit) |
 
 What to do when something goes wrong (a charge, a stuck item, a leaked credential, the breaker firing) is in [`RUNBOOK.md`](RUNBOOK.md).

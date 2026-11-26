@@ -271,6 +271,33 @@ def cmd_history(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_baseline_record(args: argparse.Namespace) -> int:
+    from changeworks.ops.baseline import (
+        BaselineError,
+        GhRuns,
+        record,
+        render,
+    )
+
+    prices = None
+    if args.prices:
+        try:
+            prices = json.loads(Path(args.prices).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"baseline: --prices: {exc}", file=sys.stderr)
+            return 1
+    out = Path(args.out) if args.out else ROOT / "runs" / "baseline"
+    try:
+        found = record(
+            args.run, GhRuns(_run_capture), out, prices=prices, task=args.task
+        )
+    except BaselineError as exc:
+        print(f"baseline: {exc}", file=sys.stderr)
+        return 1
+    print(render(found))
+    return 0
+
+
 def cmd_cloud_check(args: argparse.Namespace) -> int:
     from changeworks.ops.cloudcheck import GhCli, cloud_check
 
@@ -456,6 +483,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--timeout", type=int, default=45, help="minutes in all (45)"
     )
     p.set_defaults(func=cmd_cloud_check)
+
+    p = sub.add_parser("baseline", help="the bought baseline's runs")
+    baseline = p.add_subparsers(dest="baseline_command", required=True)
+    p = baseline.add_parser(
+        "record", help="add one baseline run to its ledger and history"
+    )
+    p.add_argument(
+        "--run",
+        required=True,
+        help="the run's URL (https://github.com/<o>/<r>/actions/runs/<id>)",
+    )
+    p.add_argument(
+        "--prices", help="the dated price table (JSON) for list_usd"
+    )
+    p.add_argument("--task", help="the bench task this run was (for pass^k)")
+    p.add_argument("--out", help="ledger and history folder (runs/baseline)")
+    p.set_defaults(func=cmd_baseline_record)
 
     p = sub.add_parser("bench", help="a frozen bench pass in bench mode")
     p.add_argument("--repo", required=True, help="the bench repo owner/name")

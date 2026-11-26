@@ -1,4 +1,4 @@
-"""scripts/app_manifest.py: the manifest, the flow, SSM, rotation."""
+"""scripts/app_manifest.py: the manifest, the flow, SSM, rotation, baseline."""
 
 from __future__ import annotations
 
@@ -44,6 +44,7 @@ class FakeGitHub:
         self.calls: list[tuple[str, str, dict[str, str], Any]] = []
         self.app_id = app_id
         self.hook_status = 200
+        self.extra: dict[str, Any] = {}
 
     def __call__(
         self, method: str, url: str, headers: Any, body: bytes | None
@@ -59,6 +60,7 @@ class FakeGitHub:
                 "pem": KEY,
                 "client_secret": "cs-never-shown",
                 "webhook_secret": None,
+                **self.extra,
             }
             return Response(201, {}, json.dumps(reply).encode())
         if method == "PATCH" and path == "/app/hook/config":
@@ -453,3 +455,217 @@ def test_help_lists_the_ui_steps(app_manifest, capsys):
     text = capsys.readouterr().out
     for step in ("Only select", "Active", "Generate a", "Delete GitHub App"):
         assert step in text
+
+
+# --- the bought baseline's App -----------------------------------------------
+
+BASELINE_REPLY = {
+    "client_id": "Iv23liBaseline",
+    "permissions": {
+        "contents": "write",
+        "issues": "write",
+        "pull_requests": "write",
+        "metadata": "read",
+    },
+    "events": [],
+}
+
+
+class FakeGh:
+    """``gh``: Actions secrets per repo; every call and its stdin kept."""
+
+    def __init__(self, **secrets_of: list[str]) -> None:
+        self.calls: list[tuple[list[str], str | None]] = []
+        self.secrets = {
+            repo.replace("__", "/"): names
+            for repo, names in secrets_of.items()
+        }
+        self.fail: str | None = None
+
+    def __call__(self, argv: Any, stdin: str | None) -> tuple[int, str]:
+        argv = list(argv)
+        self.calls.append((argv, stdin))
+        repo = argv[argv.index("--repo") + 1]
+        if self.fail and self.fail in " ".join(argv):
+            return 1, "HTTP 403: Resource not accessible"
+        if argv[1:3] == ["secret", "list"]:
+            if repo not in self.secrets:
+                return 1, "HTTP 404: Not Found"
+            return 0, json.dumps([{"name": n} for n in self.secrets[repo]])
+        return 0, ""
+
+
+def baseline_deps(m: ModuleType, gh: FakeGitHub, run: FakeGh, **kw: Any):
+    d = deps(m, None, gh, **kw)
+    d.gh = run
+    return d
+
+
+def test_the_baseline_manifest_has_three_permissions_and_no_webhook(
+    app_manifest,
+):
+    m = app_manifest.build_baseline_manifest("cwb", "http://127.0.0.1:9/cb")
+    assert m["default_permissions"] == {
+        "contents": "write",
+        "issues": "write",
+        "pull_requests": "write",
+    }
+    assert "hook_attributes" not in m and m["default_events"] == []
+    assert m["public"] is False and m["redirect_url"].endswith("/cb")
+
+
+def test_create_baseline_stores_key_and_client_id_in_each_repo_only(
+    app_manifest, capsys
+):
+    gh = FakeGitHub()
+    gh.extra = BASELINE_REPLY
+    run = FakeGh(acme__demo=["CLAUDE_CODE_OAUTH_TOKEN"], acme__bench=[])
+    browser, seen = browser_that_approves()
+    d = baseline_deps(app_manifest, gh, run, open_browser=browser)
+    app = app_manifest.create_baseline(
+        d,
+        name="cwb",
+        repos=["acme/demo", "acme/bench", "acme/demo"],
+        timeout=10,
+        state=STATE,
+    )
+    seen["thread"].join(5)
+    assert app.client_id == "Iv23liBaseline"
+    assert "hook_attributes" not in seen["page"]
+    sets = [(argv, stdin) for argv, stdin in run.calls if argv[2] == "set"]
+    assert sets == [
+        (
+            [
+                "gh",
+                "secret",
+                "set",
+                "BASELINE_APP_PRIVATE_KEY",
+                "--repo",
+                "acme/demo",
+                "--app",
+                "actions",
+            ],
+            KEY,
+        ),
+        (
+            [
+                "gh",
+                "variable",
+                "set",
+                "BASELINE_APP_CLIENT_ID",
+                "--repo",
+                "acme/demo",
+                "--body",
+                "Iv23liBaseline",
+            ],
+            None,
+        ),
+        (
+            [
+                "gh",
+                "secret",
+                "set",
+                "BASELINE_APP_PRIVATE_KEY",
+                "--repo",
+                "acme/bench",
+                "--app",
+                "actions",
+            ],
+            KEY,
+        ),
+        (
+            [
+                "gh",
+                "variable",
+                "set",
+                "BASELINE_APP_CLIENT_ID",
+                "--repo",
+                "acme/bench",
+                "--body",
+                "Iv23liBaseline",
+            ],
+            None,
+        ),
+    ]
+    assert all("PRIVATE KEY" not in " ".join(argv) for argv, _ in run.calls)
+    assert gh.find("PATCH", "/app/hook/config") == []
+    text = "\n".join(d.lines) + capsys.readouterr().out
+    for hidden in ("PRIVATE KEY", "cs-never-shown"):
+        assert hidden not in text
+    assert "installations/new" in text and "acme/bench" in text
+
+
+def test_create_baseline_never_replaces_a_key_or_guesses_a_repo(
+    app_manifest,
+):
+    opened: list[str] = []
+    run = FakeGh(acme__demo=["BASELINE_APP_PRIVATE_KEY"])
+    d = baseline_deps(
+        app_manifest, FakeGitHub(), run, open_browser=opened.append
+    )
+    with pytest.raises(app_manifest.ManifestError, match="gh secret delete"):
+        app_manifest.create_baseline(d, name="cwb", repos=["acme/demo"])
+    with pytest.raises(app_manifest.ManifestError, match="cannot list"):
+        app_manifest.create_baseline(d, name="cwb", repos=["acme/other"])
+    for bad in ([], ["demo"], ["acme/.."], ["a/b c"], ["../x/y"]):
+        with pytest.raises(app_manifest.ManifestError):
+            app_manifest.create_baseline(d, name="cwb", repos=bad)
+    assert opened == []
+    assert all(argv[2] == "list" for argv, _ in run.calls)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"permissions": {"contents": "write", "issues": "write"}},
+        {
+            "permissions": {
+                **BASELINE_REPLY["permissions"],
+                "workflows": "write",
+            }
+        },
+        {"events": ["issues"]},
+        {"client_id": ""},
+    ],
+)
+def test_a_baseline_app_unlike_its_manifest_is_not_stored(
+    app_manifest, change
+):
+    gh = FakeGitHub()
+    gh.extra = {**BASELINE_REPLY, **change}
+    run = FakeGh(acme__demo=[])
+    browser, _ = browser_that_approves()
+    d = baseline_deps(app_manifest, gh, run, open_browser=browser)
+    with pytest.raises(app_manifest.ManifestError):
+        app_manifest.create_baseline(
+            d, name="cwb", repos=["acme/demo"], timeout=10, state=STATE
+        )
+    assert all(argv[2] == "list" for argv, _ in run.calls)
+
+
+def test_a_failed_baseline_secret_says_how_to_finish(app_manifest):
+    gh = FakeGitHub()
+    gh.extra = BASELINE_REPLY
+    run = FakeGh(acme__demo=[])
+    run.fail = "secret set"
+    browser, _ = browser_that_approves()
+    d = baseline_deps(app_manifest, gh, run, open_browser=browser)
+    with pytest.raises(app_manifest.ManifestError) as err:
+        app_manifest.create_baseline(
+            d, name="cwb", repos=["acme/demo"], timeout=10, state=STATE
+        )
+    assert "< key.pem" in str(err.value)
+    assert "PRIVATE KEY" not in str(err.value)
+
+
+def test_main_baseline_routes_and_refuses_strays(app_manifest, capsys):
+    d = baseline_deps(app_manifest, FakeGitHub(), FakeGh())
+    assert app_manifest.main(["--repo", "acme/demo"], d) == 1
+    assert "--baseline" in capsys.readouterr().err
+    assert app_manifest.main(["--baseline"], d) == 1
+    assert "--repo" in capsys.readouterr().err
+    for stray in (["--rotate"], ["--webhook-url", "https://a.b/"]):
+        assert app_manifest.main(["--baseline", *stray], d) == 1
+        assert "do not go with --baseline" in capsys.readouterr().err
+    assert app_manifest.main(["--baseline", "--repo", "acme/demo"], d) == 1
+    assert "cannot list" in capsys.readouterr().err

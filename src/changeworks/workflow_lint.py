@@ -80,6 +80,41 @@ Rules (``Finding.rule``), each checked statically, nothing executed:
     (``-m changeworks.jobs.scripted``) without
     ``vars.CHANGEWORKS_ENGINE == 'scripted'`` the same way.
 
+Baseline mode only (a workflow with a step that uses
+``anthropics/claude-code-action``; DESIGN §4 "Bought baseline"):
+
+``baseline-action``
+    the action's step: pinned to another commit than the one whose
+    ``action.yml`` gave :data:`BASELINE_INPUTS`; an input not in that
+    list; no ``claude_code_oauth_token`` from
+    ``secrets.CLAUDE_CODE_OAUTH_TOKEN``; a ``github_token`` that is not
+    an earlier ``actions/create-github-app-token`` step's
+    ``outputs.token``; ``use_commit_signing`` not ``true``; no
+    ``label_trigger``; any of :data:`BASELINE_FORBIDDEN_INPUTS` (other
+    credentials and clouds, non-write users and bots, plugins, custom
+    executables, extra permissions); ``show_full_output`` true;
+    ``restrict_untrusted_prs`` false.
+``baseline-trigger``
+    any trigger but ``issues`` with ``types: [labeled]``.
+``baseline-permissions``
+    the action's job without ``permissions``, or granting anything
+    beyond ``contents: read``.
+``baseline-app-token``
+    no App token step before the action; or one that asks for other
+    than ``permission-contents``, ``permission-issues`` and
+    ``permission-pull-requests`` (each ``write``, all three), sets
+    ``owner``, ``repositories`` or ``enterprise`` (so the token covers
+    the current repository only), or sets ``skip-token-revoke: true``.
+``baseline-label``
+    no ``run-name`` naming ``billing_mode``, or no
+    ``actions/upload-artifact`` step named ``changeworks-baseline``
+    with ``if: always()`` (what ``changeworks baseline record`` reads).
+
+In baseline mode ``claude-lockdown``, ``unscoped-bash`` and
+``web-tools`` read the action's ``claude_args`` and ``settings``;
+``implement-timeout`` also covers the action's job; every ``id-token``
+is ``id-token-outside-report``.
+
 Decisions where the design is silent:
 
 * The checks above are the minimum the design names plus the cheap ones
@@ -117,8 +152,57 @@ Decisions where the design is silent:
   (read as a file if it names an existing file and has no newline,
   otherwise linted as YAML text).
 
+Rules decided here for the bought baseline (DESIGN §4 names the flags,
+not the lint). The action builds its own ``claude`` command inside a
+composite action, so a rule that reads a ``run: claude`` step cannot
+see it; the same rule is applied to what the workflow does control.
+Sources: the action's public files at the pinned commit, read on 26 Nov
+2026 (``templates/baseline.yml`` lists them).
+
+* **Baseline mode is on when any step uses the action** (``mode=
+  "auto"``), and it adds rules: every factory rule still runs, so
+  adding the action to ``changeworks.yml`` weakens nothing. The one
+  widening is the credential slot: the plan token may be the action's
+  ``claude_code_oauth_token`` input (the action never runs a ``claude``
+  step of ours), and that step is held to every ``baseline-*`` rule.
+* **claude-lockdown reads claude_args**: the same ``--setting-sources
+  user`` (the action's default is user, project and local, so without
+  it the repo's ``.claude/settings.json`` loads), ``--strict-mcp-config``,
+  ``--permission-mode dontAsk`` (the action passes its own mode first;
+  the last wins), integer ``--max-turns``, pinned ``--model`` and
+  ``--allowedTools``; and the same settings keys, read from the
+  ``settings`` input (or ``--settings``). ``${{ env.NAME }}`` resolves
+  from literal ``env`` and ``${{ github.workspace }}`` is the repo root;
+  anything else unresolved fails, as for the factory.
+* **Not applied to the action's command**: ``--tools ""`` and
+  ``--json-schema`` (the action needs its file and comment tools), and
+  the factory's ``mcp__*`` deny: the action's own servers
+  (``github_comment``, ``github_file_ops``) are how it comments and
+  commits. ``--strict-mcp-config`` keeps every other server out, and an
+  ``mcp__`` rule in ``--allowedTools`` must name one of those two
+  servers. ``--mcp-config`` from the workflow stays forbidden (the
+  action adds its own).
+* **CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 on the action's step env**: the
+  action copies its environment to Claude Code, so the step env is
+  where the flag reaches it.
+* **Commits through the API** (``use_commit_signing: true``): Claude
+  Code then gets no git push wrappers and the sandbox needs no route to
+  github.com.
+* **Inputs are checked against one release's action.yml**: GitHub only
+  warns on an unknown input, so a misspelt lock-down input would be
+  dropped silently. Moving the pin is a ``baseline-action`` finding
+  until :data:`BASELINE_INPUTS` and :data:`BASELINE_SHA` are re-read.
+* **Write power lives in the App token**, minted per run for this repo
+  with three permissions; the job's ``GITHUB_TOKEN`` reads only. The
+  baseline needs no ``id-token`` at all: with ``github_token`` given,
+  the action never asks for an OIDC token.
+* ``scripted-mode``, ``think-lockdown`` and ``secrets-in-verify`` read
+  ``run: claude`` steps and the factory's job names; the baseline has
+  neither, so they find nothing there.
+
 Not checked here (cloud only, DESIGN §2.4 table): that the callback role
-refuses a branch copy of ``changeworks.yml`` or the baseline workflow.
+refuses a branch copy of ``changeworks.yml`` or the baseline workflow;
+that the App is installed on selected repositories only.
 """
 
 from __future__ import annotations
@@ -130,7 +214,7 @@ import sys
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 
@@ -154,6 +238,92 @@ ENGINE_VAR = "vars.changeworks_engine"
 LIVE_GUARD = f"{ENGINE_VAR}!='scripted'"
 SCRIPTED_GUARD = f"{ENGINE_VAR}=='scripted'"
 _SCRIPTED_JOB = re.compile(r"-m\s+changeworks\.jobs\.scripted\b")
+
+Mode = Literal["auto", "factory", "baseline"]
+BASELINE_ACTION = "anthropics/claude-code-action"
+BASELINE_SHA = "4d75e5f390ee76b2e09c1980ecc99ff3a2e088c8"
+"""v1.0.275, whose action.yml gave :data:`BASELINE_INPUTS` (26 Nov 2026)."""
+BASELINE_INPUTS = frozenset(
+    {
+        "trigger_phrase",
+        "assignee_trigger",
+        "label_trigger",
+        "base_branch",
+        "branch_prefix",
+        "branch_name_template",
+        "allowed_bots",
+        "allowed_non_write_users",
+        "restrict_untrusted_prs",
+        "include_comments_by_actor",
+        "exclude_comments_by_actor",
+        "prompt",
+        "settings",
+        "anthropic_api_key",
+        "claude_code_oauth_token",
+        "anthropic_federation_rule_id",
+        "anthropic_organization_id",
+        "anthropic_service_account_id",
+        "anthropic_workspace_id",
+        "anthropic_oidc_audience",
+        "github_token",
+        "use_bedrock",
+        "use_vertex",
+        "use_foundry",
+        "claude_args",
+        "additional_permissions",
+        "use_sticky_comment",
+        "classify_inline_comments",
+        "use_commit_signing",
+        "ssh_signing_key",
+        "bot_id",
+        "bot_name",
+        "track_progress",
+        "include_fix_links",
+        "path_to_claude_code_executable",
+        "path_to_bun_executable",
+        "display_report",
+        "show_full_output",
+        "plugins",
+        "plugin_marketplaces",
+    }
+)
+BASELINE_FORBIDDEN_INPUTS = frozenset(
+    {
+        "anthropic_api_key",
+        "anthropic_federation_rule_id",
+        "anthropic_organization_id",
+        "anthropic_service_account_id",
+        "anthropic_workspace_id",
+        "anthropic_oidc_audience",
+        "use_bedrock",
+        "use_vertex",
+        "use_foundry",
+        "allowed_bots",
+        "allowed_non_write_users",
+        "additional_permissions",
+        "ssh_signing_key",
+        "path_to_claude_code_executable",
+        "path_to_bun_executable",
+        "plugins",
+        "plugin_marketplaces",
+    }
+)
+"""Inputs the baseline never sets (a value of ``false`` or "" is unset)."""
+APP_TOKEN_ACTION = "actions/create-github-app-token"
+APP_TOKEN_PERMISSIONS = {
+    "permission-contents": "write",
+    "permission-issues": "write",
+    "permission-pull-requests": "write",
+}
+APP_TOKEN_SCOPE_INPUTS = ("owner", "repositories", "enterprise")
+BASELINE_MCP_SERVERS = ("mcp__github_comment__", "mcp__github_file_ops__")
+BASELINE_ARTIFACT = "changeworks-baseline"
+SCRUB = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"
+_ENV_EXPR = re.compile(r"\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+_WORKSPACE_EXPR = re.compile(r"\$\{\{\s*github\.workspace\s*\}\}/?")
+_STEP_TOKEN = re.compile(
+    r"\$\{\{\s*steps\.([A-Za-z_][A-Za-z0-9_-]*)\.outputs\.token\s*\}\}"
+)
 
 _SHA = re.compile(r"[0-9a-f]{40}")
 _ACTION = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[^@\s]+)?@(\S+)")
@@ -186,9 +356,16 @@ class Finding:
 
 
 def lint(
-    path_or_text: str | Path, *, repo_root: Path | None = None
+    path_or_text: str | Path,
+    *,
+    repo_root: Path | None = None,
+    mode: Mode = "auto",
 ) -> list[Finding]:
-    """Every finding for one workflow file or YAML text."""
+    """Every finding for one workflow file or YAML text.
+
+    ``mode="auto"`` lints in baseline mode when a step uses
+    ``anthropics/claude-code-action``, else factory mode.
+    """
     text, root = _load(path_or_text, repo_root)
     try:
         doc = yaml.safe_load(text)
@@ -196,7 +373,10 @@ def lint(
         return [Finding("parse-error", f"not valid YAML: {exc}", "file")]
     if not isinstance(doc, dict):
         return [Finding("parse-error", "not a YAML mapping", "file")]
-    return _Linter(doc, text, root).run()
+    linter = _Linter(doc, text, root)
+    if mode == "baseline" or (mode == "auto" and linter.action_steps()):
+        linter.baseline = True
+    return linter.run()
 
 
 def _load(
@@ -230,6 +410,16 @@ class _Linter:
         self.findings: list[Finding] = []
         jobs = doc.get("jobs")
         self.jobs: dict[str, Any] = jobs if isinstance(jobs, dict) else {}
+        self.baseline = False
+
+    def action_steps(self) -> list[tuple[str, int, dict[str, Any]]]:
+        """``(job, index, step)`` for every step that uses the action."""
+        return [
+            (str(name), index, step)
+            for name, job in self.jobs.items()
+            for index, step in _steps(job)
+            if _uses(step, BASELINE_ACTION)
+        ]
 
     def add(self, rule: str, message: str, where: str) -> None:
         finding = Finding(rule, message, where)
@@ -249,6 +439,8 @@ class _Linter:
         self.run_expressions()
         self.think_job()
         self.scripted_mode()
+        if self.baseline:
+            self.baseline_rules()
         return self.findings
 
     # -- permissions and triggers --------------------------------------------
@@ -280,7 +472,14 @@ class _Linter:
             level = perms.get("id-token")
             if level is None or str(level) == "none":
                 continue
-            if job_name != "report":
+            if self.baseline:
+                self.add(
+                    "id-token-outside-report",
+                    "the baseline holds no id-token: with github_token "
+                    "set the action never asks for an OIDC token",
+                    f"{where}.id-token",
+                )
+            elif job_name != "report":
                 self.add(
                     "id-token-outside-report",
                     "only the report job may hold id-token",
@@ -349,7 +548,7 @@ class _Linter:
 
     def _claude_env_slot(self, where: str) -> bool:
         match = re.fullmatch(
-            r"jobs\.([^.]+)\.steps\[(\d+)\]\.env\.[^.]+", where
+            r"jobs\.([^.]+)\.steps\[(\d+)\]\.(env|with)\.([^.]+)", where
         )
         if not match:
             return False
@@ -358,7 +557,16 @@ class _Linter:
         if not isinstance(steps, list):
             return False
         step = steps[int(match.group(2))]
-        return isinstance(step, dict) and _invokes_claude(step)
+        if not isinstance(step, dict):
+            return False
+        if match.group(3) == "with":
+            # Baseline mode: the action's plan-token input is the slot.
+            return (
+                self.baseline
+                and match.group(4) == "claude_code_oauth_token"
+                and _uses(step, BASELINE_ACTION)
+            )
+        return _invokes_claude(step)
 
     # -- claude invocations ---------------------------------------------------
 
@@ -380,9 +588,22 @@ class _Linter:
                     self.check_claude(argv, env, where)
 
     def check_claude(
-        self, argv: list[str], env: Mapping[str, str], where: str
+        self,
+        argv: list[str],
+        env: Mapping[str, str],
+        where: str,
+        *,
+        action_settings: str | None = None,
     ) -> None:
+        """Check one ``claude`` command line (``argv[0]`` is the command).
+
+        ``action_settings`` marks the baseline action's ``claude_args``
+        (its ``settings`` input, possibly ``""``): the action supplies
+        its own tools, so ``--tools ""`` does not apply and ``mcp__``
+        rules must name the action's servers.
+        """
         flags = _parse_flags(argv[1:])
+        action = action_settings is not None
 
         def lockdown(message: str) -> None:
             self.add("claude-lockdown", message, where)
@@ -391,6 +612,8 @@ class _Linter:
             values = flags.get(flag)
             if not values:
                 return None
+            if action:  # GitHub expands no $NAME in a with: value
+                return values[-1]
             return self._resolve(values[0], env)
 
         if value("--setting-sources") != "user":
@@ -413,9 +636,21 @@ class _Linter:
         )
         tools = flags.get("--tools")
         toolless = tools is not None and tools[:1] == [""]
-        if not allowed and not toolless:
+        if action:
+            if not any(rule for rule in _tool_rules(allowed)):
+                lockdown("claude_args must pass --allowedTools")
+            for rule in _tool_rules(allowed):
+                if rule.startswith("mcp__") and not rule.startswith(
+                    BASELINE_MCP_SERVERS
+                ):
+                    lockdown(
+                        "only the action's own MCP tools "
+                        f"({', '.join(BASELINE_MCP_SERVERS)}) may be "
+                        f"allowed, not {rule!r}"
+                    )
+        elif not allowed and not toolless:
             lockdown('claude must pass --allowedTools or --tools ""')
-        if toolless and "--json-schema" not in flags:
+        if not action and toolless and "--json-schema" not in flags:
             lockdown("a tool-less claude call must pass --json-schema")
         for tool_value in allowed:
             if _unscoped_bash(tool_value):
@@ -432,13 +667,26 @@ class _Linter:
                     f"WebFetch/WebSearch are not allowed: {tool_value!r}",
                     where,
                 )
-        self.check_settings(value("--settings"), flags, where)
+        if action and "--settings" not in flags:
+            raw = (action_settings or "").removeprefix("./") or None
+            self.check_settings(raw, {"--settings": []} if raw else {}, where)
+        else:
+            self.check_settings(value("--settings"), flags, where)
 
     def check_settings(
         self, raw: str | None, flags: Mapping[str, list[str]], where: str
     ) -> None:
         if "--settings" not in flags:
-            self.add("claude-lockdown", "claude must pass --settings", where)
+            self.add(
+                "claude-lockdown",
+                "claude must pass --settings"
+                + (
+                    " (or the action's settings input)"
+                    if self.baseline
+                    else ""
+                ),
+                where,
+            )
             return
         settings, problem = self._read_settings(raw)
         if settings is None:
@@ -694,6 +942,230 @@ class _Linter:
                         where,
                     )
 
+    # -- baseline mode ---------------------------------------------------------
+
+    def baseline_rules(self) -> None:
+        self.baseline_triggers()
+        self.baseline_label()
+        workflow_env = _literal_env(self.doc.get("env"))
+        for name, index, step in self.action_steps():
+            job = self.jobs[name]
+            env = {
+                **workflow_env,
+                **_literal_env(job.get("env")),
+                **_literal_env(step.get("env")),
+            }
+            where = f"jobs.{name}.steps[{index}]"
+            self.baseline_action(step, env, where)
+            self.baseline_app_token(name, job, index, step, where)
+            self.baseline_job(name, job)
+
+    def baseline_action(
+        self, step: dict[str, Any], env: Mapping[str, str], where: str
+    ) -> None:
+        def add(message: str) -> None:
+            self.add("baseline-action", message, where)
+
+        ref = str(step["uses"]).partition("@")[2]
+        if _SHA.fullmatch(ref) and ref != BASELINE_SHA:
+            add(
+                f"pinned to {ref[:12]}, but the inputs were checked against "
+                f"{BASELINE_SHA[:12]}: read the new release's action.yml, "
+                "then update BASELINE_INPUTS and BASELINE_SHA"
+            )
+        raw_with = step.get("with")
+        with_: dict[str, Any] = raw_with if isinstance(raw_with, dict) else {}
+        for key in with_:
+            if key not in BASELINE_INPUTS:
+                add(f"{key!r} is not an input of the pinned action")
+        for key in sorted(BASELINE_FORBIDDEN_INPUTS & set(with_)):
+            if str(with_[key]).strip().lower() not in ("", "false"):
+                add(f"the baseline never sets {key}")
+        for key, bad in (
+            ("show_full_output", "true"),
+            ("restrict_untrusted_prs", "false"),
+        ):
+            if str(with_.get(key, "")).strip().lower() == bad:
+                add(f"{key} must not be {bad}")
+        token = with_.get("claude_code_oauth_token")
+        refs = (
+            {m.upper() for m in _SECRET_REF.findall(token)}
+            if isinstance(token, str)
+            else set()
+        )
+        if refs != {PLAN_KEY}:
+            add(
+                "claude_code_oauth_token must be "
+                "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }} (the plan route)"
+            )
+        if str(with_.get("use_commit_signing", "")).lower() != "true":
+            add("use_commit_signing must be true (commits via the API)")
+        trigger = with_.get("label_trigger")
+        if not isinstance(trigger, str) or not trigger.strip():
+            add("label_trigger must name the label that starts a run")
+        if str(env.get(SCRUB, "")) != "1":
+            self.add(
+                "claude-lockdown",
+                f"the action's step env must set {SCRUB}: '1'",
+                where,
+            )
+        args = with_.get("claude_args")
+        text = _expr(str(args) if isinstance(args, str) else "", env)
+        try:
+            argv = ["claude", *shlex.split(text)]
+        except ValueError:
+            self.add("claude-lockdown", "claude_args does not parse", where)
+            return
+        settings = with_.get("settings")
+        self.check_claude(
+            argv,
+            env,
+            where,
+            action_settings=_expr(str(settings), env)
+            if isinstance(settings, str)
+            else "",
+        )
+
+    def baseline_app_token(
+        self,
+        name: str,
+        job: Any,
+        index: int,
+        step: dict[str, Any],
+        where: str,
+    ) -> None:
+        minted = {
+            str(s["id"]): (i, s)
+            for i, s in _steps(job)
+            if i < index and _uses(s, APP_TOKEN_ACTION) and s.get("id")
+        }
+        raw_with = step.get("with")
+        given = (
+            raw_with.get("github_token") if isinstance(raw_with, dict) else ""
+        )
+        match = _STEP_TOKEN.fullmatch(str(given or "").strip())
+        if not minted:
+            self.add(
+                "baseline-app-token",
+                f"no {APP_TOKEN_ACTION} step (with an id) before the action",
+                f"jobs.{name}",
+            )
+        if not match or match.group(1) not in minted:
+            self.add(
+                "baseline-action",
+                "github_token must be ${{ steps.<id>.outputs.token }} of an "
+                f"earlier {APP_TOKEN_ACTION} step",
+                where,
+            )
+            return
+        app_index, app = minted[match.group(1)]
+        app_where = f"jobs.{name}.steps[{app_index}]"
+        app_with = app.get("with") if isinstance(app.get("with"), dict) else {}
+        asked = {
+            str(k): str(v).strip().lower()
+            for k, v in app_with.items()
+            if str(k).startswith("permission-")
+        }
+        if asked != APP_TOKEN_PERMISSIONS:
+            wanted = ", ".join(
+                f"{k}: {v}" for k, v in APP_TOKEN_PERMISSIONS.items()
+            )
+            self.add(
+                "baseline-app-token",
+                f"the App token must ask for exactly {wanted}; got {asked}",
+                app_where,
+            )
+        for key in APP_TOKEN_SCOPE_INPUTS:
+            if str(app_with.get(key) or "").strip():
+                self.add(
+                    "baseline-app-token",
+                    f"{key} widens the token beyond this repository",
+                    app_where,
+                )
+        if str(app_with.get("skip-token-revoke", "")).lower() == "true":
+            self.add(
+                "baseline-app-token",
+                "skip-token-revoke keeps the token alive after the job",
+                app_where,
+            )
+
+    def baseline_job(self, name: str, job: Any) -> None:
+        minutes = job.get("timeout-minutes")
+        if not (
+            isinstance(minutes, int)
+            and not isinstance(minutes, bool)
+            and 0 < minutes <= IMPLEMENT_MAX_MINUTES
+        ):
+            self.add(
+                "implement-timeout",
+                f"the action's job needs timeout-minutes of 1-"
+                f"{IMPLEMENT_MAX_MINUTES}, got {minutes!r}",
+                f"jobs.{name}.timeout-minutes",
+            )
+        perms = job.get("permissions")
+        where = f"jobs.{name}.permissions"
+        if not isinstance(perms, dict):
+            self.add(
+                "baseline-permissions",
+                "the action's job needs its own permissions (at most "
+                "contents: read); writes go through the App token",
+                where,
+            )
+            return
+        for scope, level in perms.items():
+            if (str(scope), str(level)) != ("contents", "read") and str(
+                level
+            ) != "none":
+                self.add(
+                    "baseline-permissions",
+                    f"{scope}: {level} is more than the job needs "
+                    "(at most contents: read)",
+                    f"{where}.{scope}",
+                )
+
+    def baseline_triggers(self) -> None:
+        on = self.doc.get("on", self.doc.get(True))
+        issues = on.get("issues") if isinstance(on, dict) else None
+        types = issues.get("types") if isinstance(issues, dict) else None
+        types = [types] if isinstance(types, str) else types
+        if (
+            not isinstance(on, dict)
+            or list(on) != ["issues"]
+            or types != ["labeled"]
+        ):
+            self.add(
+                "baseline-trigger",
+                "the baseline runs on issues: types: [labeled] only",
+                "on",
+            )
+
+    def baseline_label(self) -> None:
+        run_name = self.doc.get("run-name")
+        if not isinstance(run_name, str) or "billing_mode" not in run_name:
+            self.add(
+                "baseline-label",
+                "run-name must name the billing_mode (every run labelled)",
+                "run-name",
+            )
+        jobs = {name for name, _, _ in self.action_steps()}
+        for name in jobs:
+            for _, step in _steps(self.jobs[name]):
+                with_ = step.get("with")
+                if (
+                    _uses(step, "actions/upload-artifact")
+                    and isinstance(with_, dict)
+                    and with_.get("name") == BASELINE_ARTIFACT
+                    and "always()" in str(step.get("if", ""))
+                ):
+                    break
+            else:
+                self.add(
+                    "baseline-label",
+                    "upload the run's labels as artifact "
+                    f"{BASELINE_ARTIFACT!r} with if: always()",
+                    f"jobs.{name}",
+                )
+
     def run_expressions(self) -> None:
         for name, job in self.jobs.items():
             for index, step in _steps(job):
@@ -893,6 +1365,28 @@ def _unscoped_bash(value: str) -> bool:
         if rule.startswith("Bash(*"):
             return True
     return False
+
+
+def _tool_rules(values: list[str]) -> list[str]:
+    """Each permission rule in ``--allowedTools`` values (commas split)."""
+    return [
+        rule.strip()
+        for value in values
+        for rule in re.split(r",(?![^(]*\))", value)
+        if rule.strip()
+    ]
+
+
+def _uses(step: Mapping[str, Any], repo: str) -> bool:
+    uses = step.get("uses")
+    return isinstance(uses, str) and uses.startswith(f"{repo}@")
+
+
+def _expr(text: str, env: Mapping[str, str]) -> str:
+    """``${{ env.NAME }}`` from literal env; ``${{ github.workspace }}/``
+    as the repo root. Other expressions are left as they are."""
+    text = _ENV_EXPR.sub(lambda m: env.get(m.group(1), m.group(0)), text)
+    return _WORKSPACE_EXPR.sub("", text)
 
 
 def _names_web_tool(value: str) -> bool:

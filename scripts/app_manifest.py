@@ -1,4 +1,4 @@
-"""Create the Changeworks GitHub App from a manifest; keep its secrets in SSM.
+"""Create the Changeworks GitHub Apps from a manifest; keep their secrets safe.
 
 DESIGN §2.1 (the App's permissions), §2.4 "Credentials", README
 "Getting started" step 3. Run it after `make deploy-guard` and before
@@ -8,6 +8,7 @@ DESIGN §2.1 (the App's permissions), §2.4 "Credentials", README
     uv run python scripts/app_manifest.py --webhook-url https://...
     uv run python scripts/app_manifest.py --rotate --private-key-file F
     uv run python scripts/app_manifest.py --rotate --webhook-only
+    uv run python scripts/app_manifest.py --baseline --repo OWNER/REPO
 
 **Create** (no flag). Builds the manifest, starts a one-shot HTTP
 listener on ``127.0.0.1`` (a random free port), opens the browser on it;
@@ -27,6 +28,16 @@ printed the ingress function URL.
 that you generated in GitHub's UI (``--private-key-file``), both
 overwritten in SSM. ``--webhook-only`` rotates the secret alone.
 
+**The bought baseline's App** (``--baseline``, with one ``--repo`` per
+repository the baseline runs in): the same flow for a second, separate
+App that ``templates/baseline.yml`` mints its token from. Its manifest
+grants exactly Contents, Issues and Pull requests write, and has no
+webhook and no events. Nothing goes to SSM or AWS: the private key goes
+to each repo's Actions secret ``BASELINE_APP_PRIVATE_KEY`` and the
+client ID to the Actions variable ``BASELINE_APP_CLIENT_ID``, through
+``gh secret set`` (the key on stdin) and ``gh variable set``, as the
+``gh`` user you are logged in as.
+
 The manifest grants exactly DESIGN §2.1's permissions: issues,
 pull requests, contents and checks read/write; actions write (dispatch
 only); metadata read. Nothing else: no workflows, administration or
@@ -36,10 +47,12 @@ statuses. It subscribes to exactly ``issues``, ``issue_comment``,
 
 Rules decided here (the design is silent):
 
-- **Secrets never leave memory except into SSM.** The private key, the
-  webhook secret and the conversion's client secret are never printed,
-  logged or written to a file; the client secret is discarded (the App
-  uses no OAuth). Output is the App ID, slug, page and install URL only.
+- **Secrets never leave memory except into SSM** (or, for
+  ``--baseline``, Actions secrets). The private key, the webhook secret
+  and the conversion's client secret are never printed, logged or
+  written to a file; the client secret is discarded (the App uses no
+  OAuth). Output is the App ID, slug, page and install URL only (and
+  the baseline App's client ID, which is not a secret).
 - **The webhook starts inactive.** The ingress URL exists only after
   `make deploy`, which needs the App's secrets first, so the manifest
   carries a placeholder URL with ``active: false`` (unless
@@ -64,6 +77,24 @@ Rules decided here (the design is silent):
   with 401; redeliver them from the App's "Advanced" tab (or
   `changeworks pause` first).
 - **Webhook URLs** must be ``https://``.
+- **The baseline App is its own App.** It never reuses the factory's
+  App or the official Claude app (whose install grants more), so M1's
+  token can do no more than the action needs. Its manifest lists only
+  ``contents``, ``issues`` and ``pull_requests`` (GitHub adds
+  ``metadata`` read to every App) and leaves out ``hook_attributes``
+  and events: the action is started by Actions, not by a webhook.
+- **The baseline App is checked before its key is stored.** The
+  conversion's ``permissions`` must be those three (plus ``metadata``
+  read) and its ``events`` empty; otherwise nothing is stored and you
+  delete the App.
+- **The baseline key leaves memory only into Actions secrets**, on
+  ``gh``'s stdin, never in argv, a file or the output. Before the
+  browser opens, every ``--repo`` must be one ``gh`` can list Actions
+  secrets for and must not have ``BASELINE_APP_PRIVATE_KEY`` yet (no
+  silent replacement: delete it with ``gh secret delete`` first). If a
+  ``gh secret set`` fails after creation, the key is gone: generate a
+  new one in the App's settings and set it with
+  ``gh secret set BASELINE_APP_PRIVATE_KEY --repo R < key.pem``.
 
 What this script cannot do (GitHub has no API for it), in order:
 
@@ -79,6 +110,8 @@ What this script cannot do (GitHub has no API for it), in order:
    General > Client secrets), if you want it gone; it is never stored.
 6. **Delete the App** at teardown (App settings > Advanced > Delete
    GitHub App); `make destroy` deletes the SSM secrets, not the App.
+   The baseline App too, and its repo secret and variable
+   (``gh secret delete``, ``gh variable delete``).
 """
 
 from __future__ import annotations
@@ -89,12 +122,13 @@ import html
 import json
 import re
 import secrets
+import subprocess
 import sys
 import threading
 import time
 import urllib.parse
 import webbrowser
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -135,8 +169,22 @@ EVENTS: tuple[str, ...] = (
     "push",
 )
 
+#: templates/baseline.yml's token: exactly these (``metadata`` read is
+#: GitHub's own addition to every App).
+BASELINE_PERMISSIONS: dict[str, str] = {
+    "contents": "write",
+    "issues": "write",
+    "pull_requests": "write",
+}
+BASELINE_KEY_SECRET = "BASELINE_APP_PRIVATE_KEY"
+BASELINE_CLIENT_VAR = "BASELINE_APP_CLIENT_ID"
+
 _CODE_RE = re.compile(r"[A-Za-z0-9_-]{1,100}")
 _ORG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
+_REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
+
+#: run(argv, stdin) -> (exit code, stdout+stderr), for ``gh``.
+GhRunner = Callable[[Sequence[str], str | None], tuple[int, str]]
 
 UI_STEPS = """\
 GitHub UI steps this script cannot do:
@@ -151,6 +199,8 @@ GitHub UI steps this script cannot do:
      General > Client secrets); it is never stored.
   6. At teardown: App settings > Advanced > Delete GitHub App
      (`make destroy` removes the SSM secrets, not the App).
+  7. After --baseline: install that App on only the --repo repositories
+     too; at teardown delete it like the factory's App.
 """
 
 
@@ -182,6 +232,20 @@ def build_manifest(
         "public": False,
         "default_permissions": dict(PERMISSIONS),
         "default_events": list(EVENTS),
+    }
+
+
+def build_baseline_manifest(
+    name: str, redirect_url: str, *, homepage: str = "https://github.com"
+) -> dict[str, Any]:
+    """The bought baseline's App: three permissions, no webhook, private."""
+    return {
+        "name": name,
+        "url": homepage,
+        "redirect_url": redirect_url,
+        "public": False,
+        "default_permissions": dict(BASELINE_PERMISSIONS),
+        "default_events": [],
     }
 
 
@@ -340,6 +404,9 @@ class NewApp:
     slug: str
     html_url: str
     private_key: str = field(repr=False)
+    client_id: str = ""
+    permissions: Mapping[str, str] = field(default_factory=dict)
+    events: tuple[str, ...] = ()
 
     @property
     def install_url(self) -> str:
@@ -368,6 +435,12 @@ def convert(code: str, send: Transport) -> NewApp:
             slug=str(data["slug"]),
             html_url=str(data["html_url"]),
             private_key=str(data["pem"]),
+            client_id=str(data.get("client_id") or ""),
+            permissions={
+                str(k): str(v)
+                for k, v in (data.get("permissions") or {}).items()
+            },
+            events=tuple(str(e) for e in data.get("events") or ()),
         )
     except KeyError as exc:
         raise ManifestError(
@@ -476,6 +549,7 @@ class Deps:
     clock: Callable[[], float] = time.time
     out: Callable[[str], Any] = print
     mint_secret: Callable[[], str] = new_webhook_secret
+    gh: GhRunner = field(default=lambda argv, stdin: _gh(argv, stdin))
 
 
 def create(
@@ -609,6 +683,135 @@ def _check_rsa(pem: str) -> None:
         raise ManifestError("a GitHub App key is an RSA private key")
 
 
+# --- the bought baseline's App ----------------------------------------------
+
+
+def _gh(argv: Sequence[str], stdin: str | None) -> tuple[int, str]:
+    done = subprocess.run(
+        list(argv), input=stdin, capture_output=True, text=True, check=False
+    )
+    return done.returncode, done.stdout + done.stderr
+
+
+def _check_repos(repos: Sequence[str]) -> list[str]:
+    if not repos:
+        raise ManifestError("--baseline needs at least one --repo OWNER/REPO")
+    for repo in repos:
+        if not _REPO_RE.fullmatch(repo) or repo.split("/")[1] in (".", ".."):
+            raise ManifestError(f"not an OWNER/REPO: {repo!r}")
+    return list(dict.fromkeys(repos))
+
+
+def repo_secrets(gh: GhRunner, repo: str) -> set[str]:
+    """The names of ``repo``'s Actions secrets (``gh secret list``)."""
+    code, text = gh(
+        [
+            "gh",
+            "secret",
+            "list",
+            "--repo",
+            repo,
+            "--app",
+            "actions",
+            "--json",
+            "name",
+        ],
+        None,
+    )
+    if code != 0:
+        raise ManifestError(
+            f"gh cannot list {repo}'s Actions secrets: {text.strip()[:200]}"
+        )
+    try:
+        rows = json.loads(text or "[]")
+        return {str(row["name"]) for row in rows}
+    except ValueError, TypeError, KeyError:
+        raise ManifestError(f"gh secret list {repo}: not JSON") from None
+
+
+def check_baseline_app(app: NewApp) -> None:
+    """The App GitHub made is the manifest's, or ManifestError."""
+    extra = {k: v for k, v in app.permissions.items() if k != "metadata"}
+    if (
+        extra != BASELINE_PERMISSIONS
+        or app.permissions.get("metadata", "read") != "read"
+    ):
+        raise ManifestError(
+            f"App {app.slug} has permissions {dict(app.permissions)}, not "
+            f"{BASELINE_PERMISSIONS}: nothing stored; delete it "
+            f"({app.html_url} > Advanced)"
+        )
+    if app.events:
+        raise ManifestError(
+            f"App {app.slug} subscribes to {list(app.events)}: nothing "
+            f"stored; delete it ({app.html_url} > Advanced)"
+        )
+    if not app.client_id:
+        raise ManifestError("manifest conversion: no 'client_id' in the reply")
+
+
+def create_baseline(
+    deps: Deps,
+    *,
+    name: str,
+    repos: Sequence[str],
+    org: str | None = None,
+    timeout: float = 600.0,
+    state: str | None = None,
+) -> NewApp:
+    """The manifest flow for the baseline App, then repo secrets via gh."""
+    repos = _check_repos(repos)
+    for repo in repos:
+        if BASELINE_KEY_SECRET in repo_secrets(deps.gh, repo):
+            raise ManifestError(
+                f"{repo} already has {BASELINE_KEY_SECRET}: delete it "
+                f"(gh secret delete {BASELINE_KEY_SECRET} --repo {repo}) "
+                "if that App is gone"
+            )
+    code = listen(
+        lambda redirect: build_baseline_manifest(name, redirect),
+        org=org,
+        open_browser=deps.open_browser,
+        timeout=timeout,
+        state=state,
+        out=deps.out,
+    )
+    app = convert(code, deps.send)
+    check_baseline_app(app)
+    deps.out(f"created App {app.slug} (ID {app.app_id}): {app.html_url}")
+    done: list[str] = []
+    for repo in repos:
+        steps = (
+            (
+                ["gh", "secret", "set", BASELINE_KEY_SECRET],
+                ["--app", "actions"],
+                app.private_key,
+            ),
+            (
+                ["gh", "variable", "set", BASELINE_CLIENT_VAR],
+                ["--body", app.client_id],
+                None,
+            ),
+        )
+        for head, tail, stdin in steps:
+            status, text = deps.gh([*head, "--repo", repo, *tail], stdin)
+            if status != 0:
+                raise ManifestError(
+                    f"{' '.join(head)} for {repo} failed "
+                    f"({text.strip()[:200]}); done: {done or 'none'}. The "
+                    "key was not kept: generate one in the App's settings "
+                    f"and run gh secret set {BASELINE_KEY_SECRET} --repo "
+                    f"{repo} < key.pem"
+                )
+        done.append(repo)
+        deps.out(
+            f"stored {BASELINE_KEY_SECRET} (secret) and "
+            f"{BASELINE_CLIENT_VAR} (variable) in {repo}"
+        )
+    deps.out(f"install it on only {', '.join(repos)}: {app.install_url}")
+    return app
+
+
 # --- command line ------------------------------------------------------------
 
 
@@ -617,12 +820,16 @@ def build_parser() -> argparse.ArgumentParser:
         prog="app_manifest.py",
         description=(
             "Create the Changeworks GitHub App from a manifest and keep its "
-            "key and webhook secret in SSM (SecureString)."
+            "key and webhook secret in SSM (SecureString); with --baseline, "
+            "the bought baseline's App, its key kept in Actions secrets."
         ),
         epilog=UI_STEPS,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--name", default="changeworks", help="App name")
+    parser.add_argument(
+        "--name",
+        help="App name (default changeworks, or changeworks-baseline)",
+    )
     parser.add_argument("--org", help="create it under this organisation")
     parser.add_argument(
         "--webhook-url",
@@ -649,11 +856,29 @@ def build_parser() -> argparse.ArgumentParser:
         default=600.0,
         help="seconds to wait for GitHub's redirect (default 600)",
     )
+    parser.add_argument(
+        "--baseline",
+        action="store_true",
+        help="the bought baseline's App (no webhook, no SSM)",
+    )
+    parser.add_argument(
+        "--repo",
+        action="append",
+        default=[],
+        metavar="OWNER/REPO",
+        help="with --baseline: a repo to get its key (repeat for more)",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None, deps: Deps | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.baseline:
+        return _main_baseline(args, deps)
+    if args.repo:
+        print("app_manifest: --repo goes with --baseline", file=sys.stderr)
+        return 1
+    args.name = args.name or "changeworks"
     if deps is None:
         import boto3
 
@@ -682,6 +907,38 @@ def main(argv: list[str] | None = None, deps: Deps | None = None) -> int:
                 webhook_url=args.webhook_url,
                 timeout=args.timeout,
             )
+    except ManifestError as exc:
+        print(f"app_manifest: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _main_baseline(args: argparse.Namespace, deps: Deps | None) -> int:
+    if deps is None:
+        deps = Deps(ssm=None, send=urllib_transport(timeout=30.0))
+    try:
+        stray = [
+            flag
+            for flag, value in (
+                ("--webhook-url", args.webhook_url),
+                ("--rotate", args.rotate),
+                ("--private-key-file", args.private_key_file),
+                ("--webhook-only", args.webhook_only),
+            )
+            if value
+        ]
+        if stray:
+            raise ManifestError(
+                f"{', '.join(stray)} do not go with --baseline (it has no "
+                "webhook; rotate its key in the App's settings)"
+            )
+        create_baseline(
+            deps,
+            name=args.name or "changeworks-baseline",
+            repos=args.repo,
+            org=args.org,
+            timeout=args.timeout,
+        )
     except ManifestError as exc:
         print(f"app_manifest: {exc}", file=sys.stderr)
         return 1
