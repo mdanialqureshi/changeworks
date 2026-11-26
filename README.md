@@ -316,7 +316,7 @@ uv sync
 make ready
 ```
 
-`make ready` runs lint and the full test suite (a few minutes; over 2,000 tests). Nothing touches the network or an AWS account: GitHub responses are recorded fixtures, AWS is mocked with moto, and models are scripted.
+`make ready` runs lint and the full test suite (a few minutes; about 2,300 tests). Nothing touches the network or an AWS account: GitHub responses are recorded fixtures, AWS is mocked with moto, and models are scripted.
 
 To walk one work item through every stage locally, with a scripted model and no AWS account:
 
@@ -466,7 +466,7 @@ Changeworks is small on purpose, so every part can be read and explained. The sa
 
 ## Built in the course
 
-Changeworks is the flagship project of **The AI Engineering Roadmap**. It is built milestone by milestone (M0a–M9) on top of the `helpdesk-factory` you finish in Month 4, and each milestone ends in a checkpoint on a deployed, verified increment. Git tags in this repo (`cw-m0a-port`, `cw-m0b-rules`, …) mark the reference state at each milestone, so you can compare your build with the reference at the same point.
+Changeworks is the flagship project of **The AI Engineering Roadmap**. It is built milestone by milestone (M0a–M9) on top of the `helpdesk-factory` you finish in Month 4, and each milestone ends in a checkpoint on a deployed, verified increment. The course's learner-path repository carries one tag per lesson (`cw-l01`, `cw-l02`, …), so you can compare your build with the reference at the same point. M0a ports your own `core/`: if your port still fails `tests/core/` after a two-hour fix window, use the reference `core/` and carry on.
 
 ---
 

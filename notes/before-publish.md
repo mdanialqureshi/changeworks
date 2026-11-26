@@ -14,7 +14,8 @@ The owner decides when the repo is shared. It is not shared with the classroom u
 | `LICENSE` | done: MIT (owner's choice, 25 Nov 2026) |
 | Results table | pending the frozen bench (M7); fill it from the ledger, with route labels |
 | "Live test, pending" rows in the security table | pending build tests #1 and #2 (`notes/build-tests.md`) |
-| Milestone tags `cw-m0a-port`, `cw-m0b-rules`, … | two exist; tag every milestone (M0a–M9) so learners can compare |
+| Per-lesson tags (`cw-l01` …) | live in the learner-path repo (`reference/changeworks-path`), cut from this repo at `cw-course-base`; `cw-m0b-rules` was deleted 26 Nov 2026 because it marked M2–M6 code, not M0b |
+| Port fixtures | `tests/core/factory_v1/notes/` keeps only `threat-model.md` (the one file a test reads); the others named Month 4's sealed runs and were removed 26 Nov 2026 |
 
 ## Check before sharing
 

@@ -30,8 +30,8 @@ The handlers are tested offline against the in-memory table, moto (DynamoDB, SSM
 
 | # | Check | Why it's open | Result |
 |---|---|---|---|
-| 2.1 | holdout consumes a nonce once: the conditional put of `HOLDOUT#<execution>` / `USED#<sha256>` succeeds once, then fails | The stack grants holdout table **read only**, so the put is denied (403 on every fetch) until a narrow write grant is added | pending |
-| 2.2 | dispatch's `SendTaskSuccess` (api route, paused) and `SendTaskFailure` (api errors) | The stack grants `states:SendTask*` to ingress and gate only | pending |
+| 2.1 | holdout consumes a nonce once: the conditional put of `HOLDOUT#<execution>` / `USED#<sha256>` succeeds once, then fails | Offline: holdout-fetch now has a PutItem grant conditioned to `HOLDOUT#*` keys (CDK assertion test); the conditional put itself needs real DynamoDB | pending |
+| 2.2 | dispatch's `SendTaskSuccess` (api route, paused) and `SendTaskFailure` (api errors) | Offline: dispatch now holds `states:SendTaskSuccess`/`SendTaskFailure` (CDK assertion test); a real task token needs the deployed machine | pending |
 | 2.3 | A Step Functions task token survives `workflow_dispatch` as an input and comes back intact in `report` | Token length and characters; the 65,535-character input limit | pending |
 | 2.4 | `X-GitHub-Hook-Installation-Target-ID` is the App ID on App webhooks, and `check_suite.app.id` is the App that ran the suite | Ingress uses them to tell our own check run apart from repo CI | pending |
 | 2.5 | `check_suite` `completed` arrives for the factory's draft PR head, with `pull_requests` filled in for a same-repo branch | Ingress matches the PR by branch and number | pending |
