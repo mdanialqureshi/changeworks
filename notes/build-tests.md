@@ -2,6 +2,18 @@
 
 DESIGN §8 lists the cloud-only checks. This file adds what the local build couldn't confirm offline, so each one gets a pass/fail line with a date and a run link when it is tested.
 
+## Build test #7: the main stack, deployed (26 Nov 2026)
+
+`doctor` was green (MFA on the IAM user and root, the signed copy `notes/guardrails.local.md`). `make diff` was read first; then `ChangeworksGuard` was redeployed with `-c alert_email=…` (only the breaker's code changed; both email subscriptions stayed confirmed) and `Changeworks` was deployed alone (`cdk deploy Changeworks --exclusively`, 119 s, `CREATE_COMPLETE`). No GitHub App, webhook secret or plan token exists yet.
+
+| # | Check | Evidence | Result |
+|---|---|---|---|
+| 7.1 | The stack creates in a real account | `Changeworks` `CREATE_COMPLETE`: 14 Lambdas, state machine `changeworks-item`, the table, 4 SSM parameters, dashboard and 5 alarms, two Function URLs | passed 26 Nov 2026 |
+| 7.2 | A guard redeploy keeps the email subscriptions when `alert_email` is passed | `cdk diff` without it showed both subscriptions as `destroy`; with it, only the breaker's code changed | passed 26 Nov 2026 |
+| 7.3 | The public URLs refuse what they must before the App exists | holdout: a GET returns 405 `{"error":"POST only"}`. ingress: an unsigned POST returns **502**, because the handler raises `ConfigError: secret 'webhook-secret' is not set` before it checks the signature. It fails closed, but a 503 "not configured" would read better (follow-up R6) | passed (fails closed) |
+
+Also settled on 26 Nov 2026: **3.1** (below) and **4.2**; **4.3** partly (`status: nothing in flight`).
+
 ## Build test #6: the guard stack, deployed (26 Nov 2026)
 
 `ChangeworksGuard` (the Budget, its two topics and the breaker) was deployed on its own, first, in the owner's account on 26 Nov 2026. The account ID and the alert email are not recorded here.
@@ -13,7 +25,7 @@ DESIGN §8 lists the cloud-only checks. This file adds what the local build coul
 | 6.3 | Both alerts reach the alert email | Both email subscriptions (the $1 topic and the $5 topic) confirmed | passed 26 Nov 2026 |
 | 6.4 | `cdk synth` of the real app works | The first real synth failed: CDK refuses one Lambda asset shared between stacks ("Asset is already associated with another stack"), which the per-stack tests missed. Fixed in 654c2c2 (one Lambda `Code` per stack); `tests/infra/test_app.py` now runs `app.py` as `cdk synth` does (f321746) | passed after the fix |
 
-Still open for the guard stack: 3.1, 3.2 and 3.5 (the alarm and the breaker firing for real).
+Still open for the guard stack: 3.2 and 3.5 (3.1 passed 26 Nov) (the alarm and the breaker firing for real).
 
 ## Build test #1: Claude Code on `ubuntu-24.04` (before any live run)
 
@@ -78,7 +90,7 @@ The handlers are tested offline against the in-memory table, moto (DynamoDB, SSM
 
 | # | Check | Why it's open | Result |
 |---|---|---|---|
-| 3.1 | Every alarm reaches the warn topic: `aws cloudwatch set-alarm-state --alarm-name <name> --state-value ALARM --state-reason test` for each of the six, and the `alert_email` gets six messages | The topic policy replaces SNS's default one; the `cloudwatch.amazonaws.com` statement (conditions `aws:SourceAccount` and `aws:SourceArn` `…:alarm:changeworks-*`) is our reading of the docs | pending |
+| 3.1 | Every alarm reaches the warn topic: `aws cloudwatch set-alarm-state --alarm-name <name> --state-value ALARM --state-reason test` for each of the six, and the `alert_email` gets six messages | The topic policy replaces SNS's default one; the `cloudwatch.amazonaws.com` statement (conditions `aws:SourceAccount` and `aws:SourceArn` `…:alarm:changeworks-*`) is our reading of the docs | passed 26 Nov 2026: `set-alarm-state` on all six; each alarm's history reads "Successfully executed action …:changeworks-warn" |
 | 3.2 | Renaming the topics to `changeworks-warn` and `changeworks-trip` on an already-deployed guard stack replaces them: the Budget's two notifications point at the new ARNs and the email subscriptions are confirmed again | CloudFormation replaces a topic whose name changes | pending |
 | 3.3 | A 1-day alarm fires during the day the threshold is passed (not only after midnight UTC), and goes back to OK the next day with no data (`notBreaching`) | How CloudWatch aligns and evaluates a 86,400 s period was not testable offline | pending |
 | 3.4 | `ApprovalsWaiting` and `AutonomyRevoked` appear in the `Changeworks` namespace, with no dimensions, after a monitor run that has something to report (seed a `TOKEN#gate1` row with `waiting_since` 4 days back on a running execution) | Only the EMF line is tested; the monitor's `states:ListExecutions` grant and the paginator are tested against fakes | pending |
@@ -93,7 +105,7 @@ The handlers are tested offline against the in-memory table, moto (DynamoDB, SSM
 | # | Check | Why it's open | Result |
 |---|---|---|---|
 | 4.1 | `changeworks cloud-check --repo <demo>` goes green: every state from Intake to Gate 2, refused at Gate 2, `paid_usd` 0, engines `["scripted"]`, everything cleaned up | Built: with `CHANGEWORKS_ENGINE=scripted` the template skips every Claude Code step in implement, think and review (the token steps carry `if: vars.CHANGEWORKS_ENGINE != 'scripted'`, which lint now requires) and runs `python -m changeworks.jobs.scripted`, which replays the recorded fixture shipped in the package (`jobs/recorded/cloud-check/`); `report` sends `engine` `scripted` and store writes it. Replay W-06 runs that job code through the real Lambdas and state machine to `refused_at_gate2` with every cloud-check state and a record cloud-check's judge accepts. Only a live run proves the deployed stack end to end: the webhook, the dispatched runs on a real runner, the App's PR and repo CI on the demo repo | pending |
-| 4.2 | `changeworks cost` reads the Budget's month to date | The Budget is named `changeworks-monthly` (stack and CLI share the name, checked by a test); cost asks for it by name and falls back to listing for a stack deployed before the name. Needs `budgets:ViewBudget` for the operator | pending |
+| 4.2 | `changeworks cost` reads the Budget's month to date | The Budget is named `changeworks-monthly` (stack and CLI share the name, checked by a test); cost asks for it by name and falls back to listing for a stack deployed before the name. Needs `budgets:ViewBudget` for the operator | passed 26 Nov 2026: `AWS month to date: 0.00 of 5.00 USD (Budget changeworks-monthly)` |
 | 4.3 | `changeworks status` shows the right state and gate for an item waiting at Gate 1 | Needs `states:ListExecutions` and `states:GetExecutionHistory` for the operator (`aws login`); history read newest first, 25 events | pending |
 | 4.4 | GitHub's billing API gives Actions minutes left: `gh api /users/<owner>/settings/billing/actions` (included minus used), or on the enhanced billing platform `/users/<owner>/settings/billing/usage?year=&month=` (minutes used, included from `--included-minutes`) | Which endpoint the owner's account answers, the `gh` scope it needs (`gh auth refresh -s user`), and whether usage `quantity` is raw or multiplied minutes; until then `--minutes-left N` from the billing page works | pending |
 | 4.5 | Bench mode on the private bench repo: with `bench_repos` in `/changeworks/models`, a resolvable task ends `AutoOrGate → Merge → Merged → Record`, the PR stays open and unmerged, `main` is untouched, and no `REPO#` `MERGE#` evidence is written | Replay proves the path; the merge Lambda's read of `models.bench_repos` through the 10 s parameter cache is unproven on AWS | pending |
