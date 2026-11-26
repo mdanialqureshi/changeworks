@@ -13,6 +13,10 @@ wheels/
 /runs/
 .env
 
+# Your signed guardrails checklist: a copy of notes/guardrails.md, kept
+# out of git. `changeworks doctor` reads it.
+/notes/guardrails.local.md
+
 # The factory's memory between commands (from Day 17). Rebuildable.
 /state/
 

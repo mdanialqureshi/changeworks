@@ -6,16 +6,25 @@ credential's value, only whether one is present.
 
 The checks, in order:
 1. tools: git, uv, docker, node, gh, claude, and the AWS CLI at 2.32.0 or
-   later (`aws login` needs it);
-2. no long-lived AWS keys: none in the environment (`AKIA...`), and the
+   later (`aws login` needs it). Docker passes only when the engine
+   answers (`docker version --format '{{.Server.Version}}'`), not when
+   only the client is installed;
+2. the AWS profile checked: `AWS_PROFILE` (or `AWS_DEFAULT_PROFILE`,
+   which boto3 reads first), else `default`. An unset profile whose
+   `default` is root fails;
+3. no long-lived AWS keys: none in the environment (`AKIA...`), and the
    signed-in IAM user has no access keys;
-3. the session is an IAM user or role, never root, in us-east-1;
-4. the Budget exists with alerts at $1 and $5 (the guard stack);
-5. `notes/guardrails.md` is signed: every box ticked with initials, or
-   marked `n/a` (the Paid-plan and API lines may not apply);
-6. no `ANTHROPIC_API_KEY` in this shell (an API key always wins over the
+4. the session is an IAM user or role, never root, in us-east-1;
+5. MFA: the signed-in IAM user has an MFA device, and root has MFA
+   (`AccountMFAEnabled`);
+6. the Budget exists with alerts at $1 and $5 (the guard stack);
+7. `notes/guardrails.local.md`, the learner's gitignored copy of the
+   template `notes/guardrails.md`, is signed: every box ticked with
+   initials, or marked `n/a` (the Free-plan or Paid-plan line, and the
+   API lines, may not apply). The template itself stays unsigned;
+8. no `ANTHROPIC_API_KEY` in this shell (an API key always wins over the
    plan in `claude -p` and bills the API);
-7. optional, with a workflow path: the workflow lints clean, including
+9. optional, with a workflow path: the workflow lints clean, including
    one credential per `implement` step (§2.4 "Credentials").
 
 Rules decided here:
@@ -43,6 +52,39 @@ AWS_MIN = (2, 32, 0)
 REGION = "us-east-1"
 BUDGET_ALERTS = {1.0, 5.0}
 
+#: the shipped, unsigned checklist, and the learner's signed copy (gitignored)
+GUARDRAILS = "notes/guardrails.md"
+GUARDRAILS_LOCAL = "notes/guardrails.local.md"
+COPY_GUARDRAILS = f"cp {GUARDRAILS} {GUARDRAILS_LOCAL}"
+
+#: the profile the course signs in with, so `default` is never used
+PROFILE = "changeworks"
+ROOT_FIX = (
+    f"run `aws login --profile {PROFILE}`, choose IAM user on the sign-in "
+    f"page, then `export AWS_PROFILE={PROFILE}`"
+)
+
+DOCKER_ENGINE = ["docker", "version", "--format", "{{.Server.Version}}"]
+DOCKER_MISSING = (
+    "not found: install it (macOS: `brew install colima docker`, then "
+    "`colima start`; elsewhere Docker Desktop)"
+)
+DOCKER_STOPPED = (
+    "client installed, engine not running: on macOS run `colima start` "
+    "(or start Docker Desktop), then `docker version` must show a Server "
+    "section"
+)
+
+MFA_PATH = (
+    "Security credentials → Multi-factor authentication (MFA) → "
+    "Assign MFA device"
+)
+USER_MFA_FIX = "IAM console → Users → {user} → " + MFA_PATH
+ROOT_MFA_FIX = (
+    "sign in to the console as root, then your account name (top right) → "
+    + MFA_PATH
+)
+
 #: run(argv) -> (exit code, stdout+stderr)
 Runner = Callable[[Sequence[str]], tuple[int, str]]
 
@@ -57,6 +99,9 @@ class Check:
 def check_tools(run: Runner) -> list[Check]:
     out: list[Check] = []
     for tool in TOOLS:
+        if tool == "docker":
+            out.append(check_docker(run))
+            continue
         try:
             code, text = run([tool, "--version"])
         except FileNotFoundError:
@@ -79,6 +124,57 @@ def check_tools(run: Runner) -> list[Check]:
         )
     )
     return out
+
+
+def check_docker(run: Runner) -> Check:
+    """The engine must answer: an installed client alone can't run verify."""
+    try:
+        code, text = run(DOCKER_ENGINE)
+    except FileNotFoundError:
+        return Check("tool docker", False, DOCKER_MISSING)
+    version = text.strip().splitlines()[0].strip() if text.strip() else ""
+    if code != 0 or not version:
+        # the daemon's error names a socket path: not printed, it differs
+        # per machine and says nothing the fix doesn't
+        return Check("tool docker", False, DOCKER_STOPPED)
+    return Check("tool docker", True, f"engine {version} running")
+
+
+def _profile(env: Mapping[str, str]) -> tuple[str, str | None]:
+    """The profile boto3 uses, and the variable it came from (None: unset)."""
+    for var in ("AWS_DEFAULT_PROFILE", "AWS_PROFILE"):  # botocore's order
+        if env.get(var):
+            return env[var], var
+    return "default", None
+
+
+def check_profile(session: Any, env: Mapping[str, str]) -> Check:
+    name, var = _profile(env)
+    shown = f"{name} (from {var})" if var else "default (AWS_PROFILE is unset)"
+    try:
+        arn = session.client("sts").get_caller_identity()["Arn"]
+    except Exception:  # noqa: BLE001 - the session row prints the error
+        return Check(
+            "aws profile", False, f"{shown}: not signed in: {ROOT_FIX}"
+        )
+    if var:
+        return Check("aws profile", True, shown)
+    if arn.endswith(":root"):
+        return Check(
+            "aws profile", False, f"{shown} is the root user: {ROOT_FIX}"
+        )
+    return Check(
+        "aws profile",
+        True,
+        f"{shown}; `export AWS_PROFILE={PROFILE}` so a stray root session "
+        "in `default` is never used",
+    )
+
+
+def _user_name(arn: str) -> str | None:
+    if ":user/" not in arn:
+        return None
+    return arn.split(":user/")[-1].split("/")[-1]
 
 
 def check_no_long_lived_keys(
@@ -115,11 +211,11 @@ def check_no_long_lived_keys(
             "aws session",
             who_ok and region == REGION,
             f"{arn.split(':')[-1]} in {region}"
-            + ("" if who_ok else " (root: sign in as your IAM user)"),
+            + ("" if who_ok else f" (root is refused: {ROOT_FIX})"),
         )
     )
-    if ":user/" in arn:
-        user = arn.split(":user/")[-1].split("/")[-1]
+    user = _user_name(arn)
+    if user:
         try:
             keys = session.client("iam").list_access_keys(UserName=user)
             n = len(keys["AccessKeyMetadata"])
@@ -134,6 +230,54 @@ def check_no_long_lived_keys(
             checks.append(
                 Check("IAM user has no access keys", False, str(exc))
             )
+    return checks
+
+
+def check_mfa(session: Any) -> list[Check]:
+    """MFA on the signed-in IAM user and on root (both read-only calls)."""
+    checks: list[Check] = []
+    try:
+        arn = session.client("sts").get_caller_identity()["Arn"]
+    except Exception:  # noqa: BLE001
+        arn = ""
+    user = _user_name(arn)
+    if not arn:
+        checks.append(Check("IAM user MFA", False, "not signed in"))
+    elif user:  # a role's MFA is its identity provider's, not IAM's
+        try:
+            iam = session.client("iam")
+            n = len(iam.list_mfa_devices(UserName=user)["MFADevices"])
+            checks.append(
+                Check(
+                    "IAM user MFA",
+                    n > 0,
+                    f"{user}: {n} device{'s' if n > 1 else ''}"
+                    if n
+                    else f"{user} has none: " + USER_MFA_FIX.format(user=user),
+                )
+            )
+        except Exception as exc:  # noqa: BLE001
+            checks.append(
+                Check(
+                    "IAM user MFA",
+                    False,
+                    f"could not read (needs iam:ListMFADevices): {exc}",
+                )
+            )
+    try:
+        summary = session.client("iam").get_account_summary()["SummaryMap"]
+        on = summary.get("AccountMFAEnabled") == 1
+        checks.append(
+            Check("root MFA", on, "on" if on else f"off: {ROOT_MFA_FIX}")
+        )
+    except Exception as exc:  # noqa: BLE001
+        checks.append(
+            Check(
+                "root MFA",
+                False,
+                f"could not read (needs iam:GetAccountSummary): {exc}",
+            )
+        )
     return checks
 
 
@@ -172,7 +316,17 @@ _SIGNED = re.compile(r"signed:\s*(?P<who>[^·\n]*?)\s+date:\s*(?P<d>\S+)")
 
 def check_guardrails(path: Path) -> Check:
     if not path.is_file():
-        return Check("guardrails signed", False, f"{path} not found")
+        shown = (
+            GUARDRAILS_LOCAL
+            if path.as_posix().endswith(GUARDRAILS_LOCAL)
+            else str(path)
+        )
+        return Check(
+            "guardrails signed",
+            False,
+            f"{shown} not found: copy the template, then sign the copy: "
+            f"`{COPY_GUARDRAILS}`",
+        )
     missing: list[str] = []
     for line in path.read_text(encoding="utf-8").splitlines():
         box = _BOX.match(line)
@@ -231,9 +385,11 @@ def doctor(
 ) -> list[Check]:
     env = os.environ if env is None else env
     checks = check_tools(run)
+    checks.append(check_profile(session, env))
     checks += check_no_long_lived_keys(session, env)
+    checks += check_mfa(session)
     checks.append(check_budget(session))
-    checks.append(check_guardrails(root / "notes" / "guardrails.md"))
+    checks.append(check_guardrails(root / GUARDRAILS_LOCAL))
     checks.append(check_no_api_key(env))
     if workflow is not None:
         checks.append(check_workflow(workflow))

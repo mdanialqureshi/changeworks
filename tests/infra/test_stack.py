@@ -223,6 +223,18 @@ def test_only_the_five_dollar_alert_reaches_the_breaker(g):
     assert sub["Properties"]["TopicArn"] == {"Ref": topic_of[5]}
 
 
+def test_every_budget_alert_is_on_actual_spend(g):
+    # A FORECASTED alert can fire before a cent is spent and trip the breaker
+    # on a guess (L05): every notification must be ACTUAL.
+    (budget,) = of_type(
+        g.to_json()["Resources"], "AWS::Budgets::Budget"
+    ).values()
+    notes = budget["Properties"]["NotificationsWithSubscribers"]
+    assert len(notes) == 2
+    for n in notes:
+        assert n["Notification"]["NotificationType"] == "ACTUAL"
+
+
 def test_alert_email_gets_both_alerts():
     res = synth_guard(alert_email="me@example.com").to_json()["Resources"]
     emails = [
