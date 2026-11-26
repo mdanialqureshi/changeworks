@@ -29,6 +29,7 @@ dev = [
 ]
 infra = [
     "aws-cdk-lib==2.276.0",
+    "botocore[crt]>=1.44.12",
     "constructs==10.8.1",
 ]
 
