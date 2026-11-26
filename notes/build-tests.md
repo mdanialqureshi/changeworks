@@ -2,6 +2,19 @@
 
 DESIGN §8 lists the cloud-only checks. This file adds what the local build couldn't confirm offline, so each one gets a pass/fail line with a date and a run link when it is tested.
 
+## Build test #6: the guard stack, deployed (26 Nov 2026)
+
+`ChangeworksGuard` (the Budget, its two topics and the breaker) was deployed on its own, first, in the owner's account on 26 Nov 2026. The account ID and the alert email are not recorded here.
+
+| # | Check | Evidence | Result |
+|---|---|---|---|
+| 6.1 | The Budget exists as the template says | Budget `changeworks-monthly`, $5 a month, with alerts at $1 and $5 | passed 26 Nov 2026 |
+| 6.2 | The breaker is deployed and can run | The breaker Lambda is `Active`, runtime `python3.14`, architecture `arm64` | passed 26 Nov 2026 |
+| 6.3 | Both alerts reach the alert email | Both email subscriptions (the $1 topic and the $5 topic) confirmed | passed 26 Nov 2026 |
+| 6.4 | `cdk synth` of the real app works | The first real synth failed: CDK refuses one Lambda asset shared between stacks ("Asset is already associated with another stack"), which the per-stack tests missed. Fixed in 654c2c2 (one Lambda `Code` per stack); `tests/infra/test_app.py` now runs `app.py` as `cdk synth` does (f321746) | passed after the fix |
+
+Still open for the guard stack: 3.1, 3.2 and 3.5 (the alarm and the breaker firing for real).
+
 ## Build test #1: Claude Code on `ubuntu-24.04` (before any live run)
 
 | # | Check | Why it's open | Result |

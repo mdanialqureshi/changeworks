@@ -30,8 +30,8 @@ Repository settings the workflow reads (Settings → Secrets and
 variables → Actions):
 
 - secret `CLAUDE_CODE_OAUTH_TOKEN`: from `claude setup-token`, run by you
-  after signing `notes/guardrails.md` (usage credits off). Deleting the
-  secret does not invalidate the token.
+  after signing your `notes/guardrails.local.md` (usage credits off).
+  Deleting the secret does not invalidate the token.
 - variable `CHANGEWORKS_FETCH_URL`: the holdout-fetch function URL.
 - variable `CHANGEWORKS_CALLBACK_ROLE_ARN`: the stack output
   `CallbackRoleArn`.

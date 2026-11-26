@@ -2,6 +2,16 @@
 
 What to do when something goes wrong, or when you're done. Every command runs from the repo root. Prices and settings were checked on **24 Nov 2026**; check them again on the day.
 
+## Signing in to AWS (every terminal)
+
+Every `aws`, `make` and `cdk` command here acts as whoever the AWS profile signs in. Use a separate profile, `changeworks`, never `default`:
+
+1. `aws login --profile changeworks` (AWS CLI 2.32.0 or later). On the sign-in page choose **IAM user**, never root.
+2. `aws sts get-caller-identity --profile changeworks`: the ARN must end in `:user/<name>`, never `:root`.
+3. `export AWS_PROFILE=changeworks`, once in every terminal, before any `aws`, `make` or `cdk` command. This keeps a root session left in `default` from ever being used.
+
+If root was ever signed in to `default`, drop that session with `aws logout --profile default`. An `aws login` left waiting in another terminal can sign `default` in again, so close it. `uv run changeworks doctor` prints the profile it checked (`aws profile`), and fails when `AWS_PROFILE` is unset and `default` is root.
+
 ## If you see a charge
 
 Do these in order. Don't stop to investigate first: stopping the spend comes before understanding it.
@@ -53,7 +63,7 @@ The case study, the video and the exported ledger don't depend on a live endpoin
 
 `claude setup-token` makes a token that lasts one year. **Deleting the repo secret does not invalidate it.**
 
-> **Status: not yet verified.** DESIGN §2.4 item 6 makes this a build step before any live run: find the revocation path, run it, and time it. Until that's done and written here, keep usage credits **off** for the token's whole life (it's signed in `notes/guardrails.md`), so a leaked token can spend nothing beyond your plan's included usage.
+> **Status: not yet verified.** DESIGN §2.4 item 6 makes this a build step before any live run: find the revocation path, run it, and time it. Until that's done and written here, keep usage credits **off** for the token's whole life (it's signed in your `notes/guardrails.local.md`), so a leaked token can spend nothing beyond your plan's included usage.
 
 ## Rotating secrets
 

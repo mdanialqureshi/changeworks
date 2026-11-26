@@ -255,7 +255,7 @@ The full threat table, mapped to the 2026 OWASP Top 10 for Agentic Applications,
 
 Estimates use list prices checked on 24 Nov 2026. Every run records `paid_usd` (what you actually paid) and `list_usd` (the list-price equivalent from usage), so every results table names its route.
 
-**Before you deploy anything**, sign the checklist in [`notes/guardrails.md`](notes/guardrails.md): usage credits off on your Claude plan, auto-reload off and a spend limit in the Claude Console, an AWS account on the Free plan signed in with `aws login` (no access keys), and a $0 Actions budget. `changeworks doctor` checks what it can and refuses to deploy otherwise.
+**Before you deploy anything**, copy the checklist [`notes/guardrails.md`](notes/guardrails.md) to `notes/guardrails.local.md` (gitignored) and sign the copy: usage credits off on your Claude plan, auto-reload off and a spend limit in the Claude Console, an AWS account on the Free plan (on the Paid plan, sign the Budget line and mark the Free-plan line `n/a`), MFA on root and on your IAM user, no access keys, signed in with `aws login --profile changeworks`, and a $0 Actions budget. `changeworks doctor` checks what it can and refuses to deploy otherwise.
 
 ---
 
@@ -301,9 +301,9 @@ The frozen bench is **30 tasks** on a synthetic invoicing library (`quillstack-b
 | Python | 3.14 | everything |
 | [uv](https://docs.astral.sh/uv/) | recent | environments and the lockfile |
 | Node.js LTS | for the CDK CLI | deploying |
-| AWS CLI | ≥ 2.32.0 (for `aws login`) | signing in without access keys |
+| AWS CLI | ≥ 2.32.0 (for `aws login`) | signing in without access keys: `aws login --profile changeworks`, then `export AWS_PROFILE=changeworks` once per terminal before any `aws`, `make` or `cdk` command |
 | GitHub CLI (`gh`) | recent | runs, secrets, the App manifest |
-| Docker | recent | the offline verify container, locally |
+| Docker | recent, with the engine running (macOS: `brew install colima docker`, then `colima start`) | the offline verify container, locally; `doctor` passes only when the engine answers |
 | A Claude plan that includes Claude Code | Pro or higher | the default engine |
 
 ### 1. Build and test locally (no accounts, $0)
@@ -328,23 +328,39 @@ uv run changeworks replay W-01
 
 Do these in order. Each one is a separate, deliberate step.
 
-1. **Sign the guardrails** in `notes/guardrails.md`, then sign in with `aws login`.
-2. **Deploy the guard first**, before anything that could spend:
+1. **Sign the guardrails.** `notes/guardrails.md` is the unsigned template: copy it, then sign the copy, line by line, with your initials and the date:
+   ```bash
+   cp notes/guardrails.md notes/guardrails.local.md
+   ```
+   The copy is gitignored, so it is never committed, and it is the file `changeworks doctor` reads. An account on the Paid plan (older accounts are) signs the Budget line and marks the Free-plan line `n/a`.
+2. **Sign in as your IAM user, in its own profile.** On the sign-in page choose **IAM user**, never root:
+   ```bash
+   aws login --profile changeworks
+   ```
+   ```bash
+   aws sts get-caller-identity --profile changeworks
+   ```
+   The ARN must end in `:user/<name>`, never `:root`. Then, once in every terminal, before any `aws`, `make` or `cdk` command:
+   ```bash
+   export AWS_PROFILE=changeworks
+   ```
+   That way a root session left in the `default` profile is never used. If root was ever signed in there, drop it with `aws logout --profile default`. `changeworks doctor` prints the profile it checked.
+3. **Deploy the guard first**, before anything that could spend:
    ```bash
    make deploy-guard
    ```
-3. **Create the GitHub App** from the manifest and store its key and webhook secret in SSM:
+4. **Create the GitHub App** from the manifest and store its key and webhook secret in SSM:
    ```bash
    uv run python scripts/app_manifest.py
    ```
-4. **Read the diff, then deploy** (`make deploy` runs `changeworks doctor` first and stops if anything is unsafe):
+5. **Read the diff, then deploy** (`make deploy` runs `changeworks doctor` first and stops if anything is unsafe):
    ```bash
    make diff
    ```
    ```bash
    make deploy
    ```
-5. **Check the deployed stack** with a fixture item and a real dispatched run, using the scripted engine ($0):
+6. **Check the deployed stack** with a fixture item and a real dispatched run, using the scripted engine ($0):
    ```bash
    uv run changeworks cloud-check
    ```
@@ -375,7 +391,7 @@ It runs `cdk destroy --all --force`, deletes the factory's secrets and audits wh
 
 | Command | What it does |
 |---|---|
-| `changeworks doctor` | Is it safe to deploy and run? Checks tools, `aws login` session, no access keys, not root, region, Budget alerts, signed guardrails, one credential per implement step |
+| `changeworks doctor` | Is it safe to deploy and run? Checks tools (Docker's engine running, not just installed), the AWS profile it checked, `aws login` session, no access keys, not root, region, MFA on your IAM user and on root, Budget alerts, your signed `notes/guardrails.local.md`, one credential per implement step |
 | `changeworks pause` / `resume` | The kill switch. Every model stage and every dispatch checks it first |
 | `changeworks status` | Items in flight and where each one is waiting |
 | `changeworks cost` | Spend so far by route (`paid_usd`, `list_usd`, runs, throttles, Actions minutes) and AWS month to date |
@@ -412,7 +428,7 @@ changeworks/
 ├── infra/stack.py     the two CDK stacks
 ├── templates/         what goes into a target repo
 ├── tests/             unit, infra (CDK assertions), workflows, fixtures
-└── notes/             guardrails checklist, build tests still to run live
+└── notes/             guardrails checklist (template), build tests still to run live
 ```
 
 ---
