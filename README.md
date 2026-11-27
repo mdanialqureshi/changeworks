@@ -2,6 +2,16 @@
 
 **A small software factory that turns GitHub issues into reviewed, verified pull requests.**
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-2457C5)](LICENSE)
+![Python 3.14](https://img.shields.io/badge/python-3.14-2457C5)
+![AWS CDK v2](https://img.shields.io/badge/AWS%20CDK-v2-F2B134)
+![Idle cost $0](https://img.shields.io/badge/idle%20cost-%240-2E8B57)
+![Engine: Claude Code](https://img.shields.io/badge/engine-Claude%20Code-7B4FD6)
+
+<p align="center">
+  <img src="docs/images/factory-line.svg" width="100%" alt="The factory line: 1 Intake checks the issue against a contract; 2 Spec drafts the end state, evidence and limits; 3 Gate 1, a person approves the spec's hash; 4 Implement, Claude Code in a sandbox that sees only the spec; 5 Verify, a clean offline rerun with hidden holdout tests; 6 Gate 2, a person approves the pull request; 7 Merge, only the exact tree that was verified. Anything wrong stops the item with a reason.">
+</p>
+
 A maintainer labels an issue. Changeworks checks it against a written contract, writes a spec a named person approves, has Claude Code make the change in a sandboxed, throwaway GitHub Actions job, then reruns every check offline in a clean job, including holdout tests the agent never saw. It opens a pull request with an evidence packet and merges only the exact tree it verified, after a person approves it.
 
 Its control plane is serverless and runs in your own AWS account. Its "hands" are throwaway GitHub Actions jobs. Beyond your Claude plan, it runs at **$0** on the AWS and GitHub free plans.
@@ -17,6 +27,7 @@ Its control plane is serverless and runs in your own AWS account. Its "hands" ar
 - [What is a software factory?](#what-is-a-software-factory)
 - [What happens to one issue](#what-happens-to-one-issue)
 - [Architecture](#architecture)
+- [The safety net](#the-safety-net)
 - [The state machine](#the-state-machine)
 - [Design decisions](#design-decisions)
 - [Security model](#security-model)
@@ -55,6 +66,8 @@ The factory treats the agent like an untrusted contractor: give it a clear spec 
 
 ## What happens to one issue
 
+Four phases, each with one question to answer before the next can start.
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -64,26 +77,41 @@ sequenceDiagram
     participant A as Actions job (sandbox)
     actor R as Approver
 
+    rect rgba(36, 87, 197, 0.10)
+    Note over M,R: 1 · Intake: can the factory do this, safely?
     M->>GH: labels issue factory:candidate
     GH->>CW: webhook (HMAC-signed)
     CW->>CW: intake: contract, policy, readiness
-    CW->>A: think run: triage (tool-less claude -p)
+    CW->>A: triage (tool-less claude -p)
     A-->>CW: typed triage record
     CW->>CW: reserve budget in the ledger
-    CW->>A: think run: draft the spec
+    end
+
+    rect rgba(242, 177, 52, 0.14)
+    Note over M,R: 2 · Spec and Gate 1: what exactly does "done" mean?
+    CW->>A: draft the spec (tool-less)
     A-->>CW: spec draft
-    CW->>GH: posts spec with its hash
-    R->>GH: /changeworks approve <spec8>  (Gate 1)
-    GH->>CW: approval (checked: person, hash, unedited issue)
-    CW->>A: implement run (Claude Code, sandboxed)
+    CW->>GH: posts the spec with its hash
+    R->>GH: /changeworks approve <spec8>
+    GH->>CW: approval checked: person, hash, unedited issue
+    end
+
+    rect rgba(123, 79, 214, 0.10)
+    Note over M,R: 3 · Build and verify: did it really work?
+    CW->>A: implement (Claude Code, sandboxed, spec only)
     A-->>CW: patch + usage
-    CW->>A: verify run (offline checks + holdouts, tool-less review)
+    CW->>A: verify offline with holdouts, then a tool-less review
     A-->>CW: evidence + review
+    end
+
+    rect rgba(46, 139, 87, 0.12)
+    Note over M,R: 4 · Ship and Gate 2: is the merged code what was checked?
     CW->>GH: pushes branch, checks tree hash, opens PR with evidence
     GH-->>CW: repo CI green
-    R->>GH: approves the PR  (Gate 2)
+    R->>GH: approves the PR
     CW->>GH: merges the verified head SHA
     CW->>CW: records the run, settles the ledger
+    end
 ```
 
 If anything is wrong along the way, the item stops with a reason, not a guess: `needs-info` (up to three questions, one round), a refusal code such as `R-SECURITY` or `R-AMBIGUOUS`, `budget_exceeded`, `ci_rounds`, `review_block`, `approval_timeout`, or `paused`. A plan-limit hit (`throttled`) is never a failure: the item waits for the reset and reruns from the base commit.
@@ -92,47 +120,20 @@ If anything is wrong along the way, the item stops with a reason, not a guess: `
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    subgraph GitHub
-        ISSUE["Issue + label"]
-        APP["GitHub App<br/>(selected repos)"]
-        PR["Pull request<br/>+ evidence packet"]
-        subgraph ACTIONS["Actions: changeworks.yml (fresh VM per job)"]
-            THINK["think<br/>tool-less claude -p"]
-            IMPL["prepare → implement → report<br/>Claude Code in a sandbox"]
-            VER["verify → review → report<br/>docker --network none"]
-        end
-    end
+<p align="center">
+  <img src="docs/images/architecture.svg" width="100%" alt="Architecture in three zones. GitHub holds the issue, the pull request and the people who approve. Your AWS account is the control plane: ingress Lambda, Step Functions with the stage Lambdas, holdout-fetch Lambda, OIDC callback role, and DynamoDB with SSM. GitHub Actions are the hands: think, implement, and verify plus review jobs.">
+</p>
 
-    subgraph AWS["Your AWS account (us-east-1)"]
-        ING["Ingress Lambda<br/>function URL, HMAC"]
-        SFN["Step Functions<br/>one execution per item"]
-        STAGES["Stage Lambdas<br/>intake · ledger · spec · gate<br/>dispatch · store · review<br/>publish · merge · record"]
-        HOLD["Holdout-fetch Lambda<br/>single-use nonce"]
-        DDB[("DynamoDB<br/>one table")]
-        SSM["SSM Parameter Store<br/>secrets · kill switch · caps"]
-        OIDC["OIDC callback role<br/>SendTaskSuccess/Failure only"]
-        subgraph GUARD["ChangeworksGuard stack"]
-            BUD["Budget $1 / $5"]
-            BRK["Breaker Lambda"]
-        end
-        MON["Escape monitor<br/>(daily)"]
-    end
+1. A labelled issue reaches the **ingress Lambda** as an HMAC-signed webhook, through the GitHub App.
+2. Ingress starts the item's **Step Functions** execution, or resumes one waiting at a gate.
+3. A stage **dispatches a job** on GitHub Actions with a task token, and the execution sleeps for free.
+4. The job **fetches its payload** (the approved spec, or the patch and holdouts) once, with a single-use nonce.
+5. The job **reports back** through the OIDC callback role, which can only send task success or failure.
+6. **Publish and merge** push the branch, open the PR and merge the verified head. No model is involved.
 
-    ISSUE --> APP --> ING --> SFN
-    SFN <--> STAGES
-    STAGES <--> DDB
-    STAGES --> SSM
-    STAGES -- "workflow_dispatch<br/>+ task token" --> ACTIONS
-    ACTIONS -- "fetch payload<br/>by nonce" --> HOLD
-    HOLD --> DDB
-    ACTIONS -- "report via OIDC" --> OIDC --> SFN
-    STAGES -- "push, PR, merge<br/>(no model)" --> PR
-    BUD -- "$5 alert" --> BRK
-    BRK -- "pause, stop executions,<br/>ingress concurrency 0" --> SFN
-    MON --> DDB
-```
+<sub>Blue: deterministic code (on the optional API route, `dispatch` also makes the tool-less triage and draft calls). Purple: a model at work, tool-less or sandboxed. Grey: storage. Gold: what people see and do on GitHub.</sub>
+
+The rule the layout enforces: **the model never gets a way to act.** Every model call is either tool-less with typed output (triage, spec draft, review) or sandboxed with no GitHub write token and no `id-token` (implement). Pushing, opening the PR and merging happen only in Lambdas that make no model call, and jobs report back through the narrow OIDC role, never with a GitHub token.
 
 **Two CDK stacks** (Python, CDK v2):
 
@@ -161,45 +162,80 @@ flowchart LR
 
 ---
 
-## The state machine
+## The safety net
 
-The full definition is generated by [`src/changeworks/pipeline/asl.py`](src/changeworks/pipeline/asl.py) and tested in [`tests/test_asl.py`](tests/test_asl.py) without AWS. Simplified:
+Two ways to stop the factory, one by hand and one automatic, and one way a repo loses trust on its own.
 
 ```mermaid
-stateDiagram-v2
-    [*] --> Intake
-    Intake --> Triage: think
-    Triage --> Intake: stored
-    Intake --> AskOnce: needs_info
-    AskOnce --> Intake: reply
-    Intake --> Reserve: accept
-    Intake --> Stop: reject / paused
-    Reserve --> Spec: ok
-    Reserve --> Stop: budget_exceeded
-    Spec --> Draft: think
-    Draft --> Spec: stored
-    Spec --> Gate1: ok
-    Gate1 --> Implement: approved
-    Gate1 --> Spec: redraft (max 3)
-    Implement --> Verify: ok
-    Implement --> Implement: throttled, wait for reset
-    Verify --> Review: pass
-    Verify --> Implement: fail (max 2 rounds)
-    Review --> Publish: pass
-    Review --> Implement: blocking finding
-    Publish --> CiWait
-    CiWait --> Route: green
-    Route --> Merge: docs + earned autonomy
-    Route --> Gate2: everything else
-    Gate2 --> Merge: approved
-    Gate2 --> Verify: new push
-    Merge --> Record: merged
-    Merge --> Verify: base moved
-    Stop --> Record
-    Record --> [*]
+flowchart LR
+    BILL(["The AWS bill<br/>reaches $5"]) --> BRK["Breaker Lambda"]
+    BRK --> HALT["Open executions<br/>stopped"]
+    BRK --> ZERO["Ingress concurrency 0<br/>no new webhooks"]
+    BRK --> PAUSE["pause = on<br/>checked before every<br/>model stage and dispatch"]
+    YOU(["You run<br/>changeworks pause"]) --> PAUSE
+    MON(["Escape monitor, daily:<br/>a revert or regression-of link"]) --> REVOKE["Earned autonomy<br/>revoked"]
+
+    classDef stop fill:#C2451E,stroke:#8f3216,color:#ffffff
+    classDef code fill:#2457C5,stroke:#173d8f,color:#ffffff
+    classDef soft fill:#E8EDF5,stroke:#8FA3C2,color:#13294B
+    class PAUSE,ZERO,HALT,REVOKE stop
+    class BRK code
+    class YOU,BILL,MON soft
 ```
 
-Every Actions run is followed at once by a `store` step that writes the job's output to `RUN#` and leaves only its outcome in the state. A job that never calls back ends the item as `failed` after the run timeout. Every gate has a 7-day timeout.
+An earlier Budgets alert at $1 warns you first (by email, if you set `alert_email`). The guard lives in its own stack, `ChangeworksGuard`, deployed first and alone, so it exists before anything that could spend. A deny policy alone doesn't stop public function-URL calls or running executions, which is why the breaker does all three.
+
+---
+
+## The state machine
+
+The full definition is generated by [`src/changeworks/pipeline/asl.py`](src/changeworks/pipeline/asl.py) and tested in [`tests/test_asl.py`](tests/test_asl.py) without AWS. Simplified: the main path runs straight down, and dashed arrows are the loops back.
+
+```mermaid
+flowchart TD
+    START(["Issue labelled"]) --> INTAKE["Intake + triage<br/>contract, policy, readiness"]
+    INTAKE -- "accept" --> RESERVE["Reserve budget"]
+    RESERVE --> SPEC["Spec<br/>tool-less draft, hashed"]
+    SPEC --> G1{{"Gate 1<br/>a person approves the spec hash"}}
+    G1 -. "redraft (max 3)" .-> SPEC
+    G1 -- "approved" --> IMPL["Implement<br/>Claude Code, sandboxed"]
+    IMPL --> VERIFY["Verify<br/>offline checks + holdouts"]
+    VERIFY --> REVIEW["Review<br/>tool-less model"]
+    REVIEW --> PUBLISH["Publish<br/>tree-hash check, open PR"]
+    PUBLISH --> CI["Repo CI"]
+    CI -- "green" --> ROUTE{"Route"}
+    ROUTE -- "everything else" --> G2{{"Gate 2<br/>a person approves the PR"}}
+    ROUTE -- "docs + earned autonomy" --> MERGE["Merge the verified head"]
+    G2 -- "approved" --> MERGE
+    MERGE --> RECORD(["Record the run, settle the ledger"])
+
+    VERIFY -. "fail" .-> ROUND(["Another round<br/>max 2 in all"])
+    REVIEW -. "blocking finding" .-> ROUND
+    CI -. "red" .-> ROUND
+    ROUND -.-> IMPL
+
+    STOP["Stop with a reason<br/>rejected · R-* · budget_exceeded · ci_rounds<br/>needs_human · approval_timeout · paused · failed"] --> RECORD
+
+    classDef code fill:#2457C5,stroke:#173d8f,color:#ffffff
+    classDef model fill:#7B4FD6,stroke:#5a37a6,color:#ffffff
+    classDef person fill:#F2B134,stroke:#b9861f,color:#13294B
+    classDef stop fill:#C2451E,stroke:#8f3216,color:#ffffff
+    classDef soft fill:#E8EDF5,stroke:#8FA3C2,color:#13294B
+    class INTAKE,RESERVE,VERIFY,PUBLISH,CI,ROUTE,MERGE code
+    class SPEC,IMPL,REVIEW model
+    class G1,G2 person
+    class STOP stop
+    class START,RECORD,ROUND soft
+```
+
+Left out of the picture to keep it readable, all of them in the definition:
+
+- **Ask once.** Intake can answer `needs_info`: the factory asks up to three questions, one round, then waits for the reply.
+- **Plan limits.** A `throttled` implement run waits for the reset and runs again from the base commit, up to 6 times. It is never a failure.
+- **Re-verify.** A new push at Gate 2, or a base that moved before merge, sends the item back to Verify. That counts as a round too, so all loops share the same two rounds.
+- **Stops.** Any state can end in the red box: a refusal at intake, a spent budget, a security finding in review, a gate left for 7 days, a job that never calls back, or the kill switch.
+
+Every Actions run is followed at once by a `store` step that writes the job's output to `RUN#` and leaves only its outcome in the state.
 
 ---
 
@@ -226,6 +262,18 @@ Every Actions run is followed at once by a `store` step that writes the job's ou
 - `implement` holds only the model credential, set on the one step that needs it and scrubbed from every subprocess (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`). It has `permissions: {}`, no checkout credentials and no `id-token`.
 - Publish and merge hold GitHub write power and run no model.
 - No job that runs agent or patch code holds `id-token` or a GitHub write token.
+
+Who holds what, stage by stage:
+
+| Stage | Runs a model or untrusted code | Holds a secret | Can act on the world |
+|---|---|---|---|
+| Triage, spec draft, review | a tool-less model, typed output | the model credential | ❌ no tools, no checkout |
+| Implement | Claude Code, sandboxed; sees only the approved spec | the model credential, on one step | ❌ no GitHub write, no `id-token`; egress to PyPI only |
+| Verify | the patch's code | ❌ none | ❌ `docker --network none` |
+| Report | ❌ | `id-token` | only `SendTaskSuccess`/`SendTaskFailure` |
+| Publish, merge | ❌ | GitHub App token | ✅ push, PR, merge |
+
+Where a model runs, it has no way to act. Where something can write, no model chooses what it writes.
 
 **Claude Code is locked down on every call:** `--setting-sources user --strict-mcp-config`, hooks disabled, sandbox enabled and fail-closed with no unsandboxed retry, egress only to PyPI, `--permission-mode dontAsk`, an explicit tool list with scoped `Bash(...)` entries, `WebFetch`/`WebSearch` denied, `--max-turns` and a pinned model. The workflow checks the settings file before the token exists, because Claude Code skips a file that fails to load in `-p` mode.
 
@@ -362,8 +410,9 @@ Do these in order. Each one is a separate, deliberate step.
    ```
 6. **Check the deployed stack** with a fixture item and a real dispatched run, using the scripted engine ($0):
    ```bash
-   uv run changeworks cloud-check
+   uv run changeworks cloud-check --repo <owner>/<demo-repo>
    ```
+   It opens one issue in the demo repo, walks it from Intake to Gate 2 and refuses there, so nothing merges; `paid_usd` stays 0 and the run cleans up after itself.
 
 ### 3. Install into a target repository
 
