@@ -546,8 +546,12 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+EXPIRED = {"ExpiredToken", "ExpiredTokenException", "RequestExpired"}
+"""Error codes AWS returns once a sign-in session has run out."""
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    from botocore.exceptions import ProfileNotFound
+    from botocore.exceptions import ClientError, ProfileNotFound
 
     args = build_parser().parse_args(argv)
     try:
@@ -556,6 +560,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         from changeworks.ops.doctor import ROOT_FIX
 
         print(f"error: {exc}: {ROOT_FIX}", file=sys.stderr)
+        return 2
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") not in EXPIRED:
+            raise
+        from changeworks.ops.doctor import ROOT_FIX
+
+        print(
+            f"error: your AWS sign-in has expired: {ROOT_FIX}; then run "
+            "the command again",
+            file=sys.stderr,
+        )
         return 2
 
 

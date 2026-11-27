@@ -147,6 +147,42 @@ def test_cloud_check_is_wired(
     assert "cloud-check: green" in capsys.readouterr().out
 
 
+def _raising(code: str):
+    from botocore.exceptions import ClientError
+
+    def run(args: object) -> int:
+        raise ClientError(
+            {"Error": {"Code": code, "Message": "x"}}, "ListExecutions"
+        )
+
+    return run
+
+
+def test_an_expired_sign_in_mid_command_says_how_to_sign_in_again(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Build test #4: an `aws login` session ran out during cloud-check.
+    monkeypatch.setattr(
+        cli, "cmd_cloud_check", _raising("ExpiredTokenException")
+    )
+    assert cli.main(["cloud-check", "--repo", "o/r"]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith(
+        "error: your AWS sign-in has expired: run `aws login"
+    )
+    assert err.rstrip().endswith("then run the command again")
+
+
+def test_other_aws_errors_are_not_reported_as_an_expired_sign_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from botocore.exceptions import ClientError
+
+    monkeypatch.setattr(cli, "cmd_cloud_check", _raising("AccessDenied"))
+    with pytest.raises(ClientError):
+        cli.main(["cloud-check", "--repo", "o/r"])
+
+
 def test_doctor_with_an_unknown_profile_prints_rows_not_a_traceback(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
