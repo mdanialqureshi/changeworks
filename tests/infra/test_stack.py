@@ -375,3 +375,27 @@ def test_cost_command_asks_for_the_stack_budget_by_name():
     from infra import stack as infra_stack
 
     assert cost.BUDGET_NAME == infra_stack.BUDGET_NAME
+
+
+def test_subjects_passed_with_dash_c_are_read_as_a_json_list():
+    # `cdk deploy -c oidc_subjects='["..."]'` arrives as one string; kept
+    # whole, the trust demanded the literal `["..."]` and every live
+    # AssumeRoleWithWebIdentity was denied.
+    for raw in (json.dumps([SUB]), f"  {json.dumps([SUB])} ", SUB):
+        resources = synth(oidc_subjects=raw).to_json()["Resources"]
+        roles = [
+            r
+            for r in of_type(resources, "AWS::IAM::Role").values()
+            if "Federated"
+            in json.dumps(r["Properties"]["AssumeRolePolicyDocument"])
+        ]
+        cond = roles[0]["Properties"]["AssumeRolePolicyDocument"]
+        eq = cond["Statement"][0]["Condition"]["StringEquals"]
+        assert eq["token.actions.githubusercontent.com:sub"] == [SUB]
+
+
+def test_json_text_inside_a_subject_is_refused():
+    with pytest.raises(ValueError, match="JSON"):
+        synth(oidc_subjects=[json.dumps([SUB])])
+    with pytest.raises(ValueError, match="JSON list"):
+        synth(oidc_subjects='["repo:me/demo"')

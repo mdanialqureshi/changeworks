@@ -41,7 +41,7 @@ import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -234,7 +234,16 @@ class ThinkPayload(_Strict):
         return self
 
 
-Opener = Callable[[urllib.request.Request, float], Any]
+class Opener(Protocol):
+    """``urllib.request.urlopen``'s shape, with ``timeout`` by keyword.
+
+    ``urlopen``'s second positional parameter is ``data``, not the
+    timeout: passing the timeout positionally sends it as the body.
+    """
+
+    def __call__(
+        self, request: urllib.request.Request, *, timeout: float
+    ) -> Any: ...
 
 
 def fetch_payload(
@@ -264,7 +273,7 @@ def fetch_payload(
     )
     open_ = opener or urllib.request.urlopen
     try:
-        with open_(request, FETCH_TIMEOUT_S) as response:
+        with open_(request, timeout=FETCH_TIMEOUT_S) as response:
             raw = response.read(FETCH_MAX_BYTES + 1)
     except OSError as exc:  # URLError and HTTPError are OSErrors
         raise JobError("fetch-failed", f"fetch failed: {exc}") from exc

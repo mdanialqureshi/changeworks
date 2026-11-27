@@ -87,6 +87,8 @@ class RepoFacts:
     owner_id: int
     default_branch: str
     claim_keys: tuple[str, ...]
+    immutable: bool = False
+    prefix: str | None = None
 
 
 def gh_json(run: Runner, path: str) -> Any:
@@ -140,6 +142,8 @@ def read_facts(run: Runner, name: str) -> RepoFacts:
             owner_id=int(repo["owner"]["id"]),
             default_branch=str(repo["default_branch"]),
             claim_keys=tuple(keys),
+            immutable=template.get("use_immutable_subject") is True,
+            prefix=template.get("sub_claim_prefix") or None,
         )
     except KeyError, TypeError, ValueError:
         raise SubjectError(f"{name}: repo reply lacks id or owner") from None
@@ -164,12 +168,41 @@ def claim_values(facts: RepoFacts) -> dict[str, str]:
     }
 
 
+def repo_claim(facts: RepoFacts) -> str:
+    """The ``repo`` part of the sub, immutable form when the repo uses it.
+
+    With ``use_immutable_subject`` GitHub renders the repo claim with IDs,
+    ``repo:<owner>@<owner_id>/<name>@<repo_id>``, and reports it as
+    ``sub_claim_prefix``; the other claims keep their names (checked
+    against a live token's ``sub`` in CloudTrail, 27 Nov 2026). A prefix
+    that disagrees with the IDs is refused rather than guessed.
+    """
+    owner, name = facts.full_name.split("/")
+    if not facts.immutable:
+        if facts.prefix and facts.prefix != f"repo:{facts.full_name}":
+            raise SubjectError(
+                f"{facts.full_name}: GitHub reports sub_claim_prefix "
+                f"{facts.prefix!r} without use_immutable_subject; compare a "
+                "live token's sub before trusting any rendering"
+            )
+        return f"repo:{facts.full_name}"
+    claim = f"repo:{owner}@{facts.owner_id}/{name}@{facts.repo_id}"
+    if facts.prefix and facts.prefix != claim:
+        raise SubjectError(
+            f"{facts.full_name}: GitHub's sub_claim_prefix {facts.prefix!r} "
+            f"is not the rendered {claim!r}"
+        )
+    return claim
+
+
 def render(facts: RepoFacts) -> str:
     """The exact ``sub`` for the template's keys, in its order."""
     values = claim_values(facts)
     parts: list[str] = []
     for key in facts.claim_keys:
-        if key == "context":
+        if key == "repo":
+            parts.append(repo_claim(facts))
+        elif key == "context":
             parts.append(f"ref:{values['ref']}")
         elif key in values:
             parts.append(f"{key}:{values[key]}")

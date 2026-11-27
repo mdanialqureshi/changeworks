@@ -46,6 +46,7 @@ Context the stack reads (`cdk.json` or `-c key=value`):
   `changeworks-daily-list-cost` alarm fires; default 1 (USD).
 """
 
+import json
 from typing import Any
 
 from aws_cdk import (
@@ -900,6 +901,40 @@ class GuardStack(Stack):
         return topic
 
 
+def _subjects(value: Any) -> list[str]:
+    """``oidc_subjects`` from cdk.json (a list) or ``-c`` (a string).
+
+    ``-c oidc_subjects='["repo:..."]'`` arrives as one string: it is read
+    as JSON, never kept whole, or the trust would demand the literal
+    text ``["repo:..."]`` and no token could ever match. A plain string
+    is one subject.
+    """
+    if not value:
+        return []
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("["):
+            try:
+                value = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"oidc_subjects is not a JSON list: {exc}"
+                ) from None
+        else:
+            value = [text]
+    if not isinstance(value, list) or not all(
+        isinstance(v, str) and v.strip() for v in value
+    ):
+        raise ValueError("oidc_subjects must be a list of sub strings")
+    subjects = [v.strip() for v in value]
+    odd = [v for v in subjects if any(c in v for c in '[]"')]
+    if odd:
+        raise ValueError(
+            f"oidc_subjects must be rendered sub claims, not JSON text: {odd}"
+        )
+    return subjects
+
+
 class ChangeworksStack(Stack):
     """Everything Changeworks runs in your account, destroyed together."""
 
@@ -907,9 +942,7 @@ class ChangeworksStack(Stack):
         self, scope: Construct, cid: str, *, code: lambda_.Code, **kwargs: Any
     ) -> None:
         super().__init__(scope, cid, **kwargs)
-        subjects = self.node.try_get_context("oidc_subjects") or []
-        if isinstance(subjects, str):
-            subjects = [subjects]
+        subjects = _subjects(self.node.try_get_context("oidc_subjects"))
         loose = [s for s in subjects if any(c in s for c in "*?")]
         if loose:
             raise ValueError(

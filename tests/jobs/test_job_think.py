@@ -266,3 +266,23 @@ def test_verify_callback_needs_shas_only_on_a_pass() -> None:
     VerifyCallback.model_validate(
         {**base, "decision": "pass", "base_sha": "b" * 40, "tree": "c" * 40}
     )
+
+
+def test_default_opener_gets_the_timeout_by_keyword(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real ``urlopen(url, data=None, timeout=...)``: the timeout must
+    not land in ``data`` (a live run failed with ``TypeError: message_body
+    should be a bytes-like object ... got <class 'int'>``)."""
+    calls: list[tuple[Any, Any]] = []
+
+    def urlopen(
+        url: Any, data: Any = None, timeout: Any = None
+    ) -> FakeResponse:
+        calls.append((data, timeout))
+        return FakeResponse(json.dumps(payload()).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    fetch(tmp_path, ENV)
+    assert calls and calls[0][0] is None
+    assert isinstance(calls[0][1], (int, float))

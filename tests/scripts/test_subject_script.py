@@ -132,3 +132,45 @@ def test_main_prints_a_json_list_on_stdout(subject, capsys):
 def test_main_exits_non_zero_on_a_refusal(subject, capsys):
     assert subject.main(["acme/q"], runner({})) == 1
     assert "subject:" in capsys.readouterr().err
+
+
+def test_an_immutable_subject_renders_the_repo_claim_with_ids(subject):
+    # The demo repo's real template; the sub below is the one a live token
+    # carried (CloudTrail, 27 Nov 2026).
+    template = custom() | {
+        "use_immutable_subject": True,
+        "sub_claim_prefix": "repo:mdanialqureshi@43326215/changeworks-demo@1473958224",
+    }
+    run = runner(
+        {"mdanialqureshi/changeworks-demo": template},
+        {
+            "mdanialqureshi/changeworks-demo": {
+                "id": 1473958224,
+                "full_name": "mdanialqureshi/changeworks-demo",
+                "default_branch": "main",
+                "owner": {"id": 43326215},
+            }
+        },
+    )
+    [(_, sub)] = subject.subjects(run, ["mdanialqureshi/changeworks-demo"])
+    assert sub == (
+        "repo:mdanialqureshi@43326215/changeworks-demo@1473958224:"
+        "ref:refs/heads/main:job_workflow_ref:mdanialqureshi/changeworks-demo"
+        "/.github/workflows/changeworks.yml@refs/heads/main"
+    )
+
+
+def test_an_immutable_subject_without_a_prefix_renders_from_ids(subject):
+    run = runner({"acme/q": custom() | {"use_immutable_subject": True}})
+    [(_, sub)] = subject.subjects(run, ["acme/q"])
+    assert sub.startswith("repo:acme@77/q@501:ref:refs/heads/main:")
+
+
+def test_a_prefix_that_disagrees_with_the_ids_is_refused(subject):
+    template = custom() | {
+        "use_immutable_subject": True,
+        "sub_claim_prefix": "repo:acme@1/q@2",
+    }
+    run = runner({"acme/q": template})
+    with pytest.raises(subject.SubjectError, match="sub_claim_prefix"):
+        subject.subjects(run, ["acme/q"])
