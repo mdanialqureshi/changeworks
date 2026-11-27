@@ -121,8 +121,13 @@ If anything is wrong along the way, the item stops with a reason, not a guess: `
 ## Architecture
 
 <p align="center">
-  <img src="docs/images/architecture.svg" width="100%" alt="Architecture in three zones. GitHub holds the issue, the pull request and the people who approve. Your AWS account is the control plane: ingress Lambda, Step Functions with the stage Lambdas, holdout-fetch Lambda, OIDC callback role, and DynamoDB with SSM. GitHub Actions are the hands: think, implement, and verify plus review jobs.">
+  <img src="docs/images/architecture.svg" width="100%" alt="Architecture in three zones, with the AWS, GitHub, GitHub Actions and Claude marks, and a numbered walk-through on the right. GitHub holds the issue, the pull request and the people who approve. Your AWS account is the control plane: ingress Lambda, holdout-fetch Lambda, Step Functions with the stage Lambdas, the IAM callback role trusted through OIDC, and DynamoDB with SSM. GitHub Actions are the hands: think, implement, and verify plus review, where Claude runs. 1: labelling an issue sends a signed webhook to ingress. 2: ingress starts or resumes the item's Step Functions run. 3: a stage dispatches an Actions job, then waits at no cost. 4: the job fetches its spec or hidden tests once, with a single-use nonce. 5: it reports back through the OIDC role and the next stage starts. 6: factory code opens the PR and, after Gate 2, merges; no model touches GitHub.">
 </p>
+
+<sub>Blue stripe: deterministic code, no model (on the optional API route, `dispatch` also makes the tool-less triage and draft calls). Purple stripe: a model at work, tool-less or sandboxed. Gold: what people see and do on GitHub. Open the image for full size.</sub>
+
+<details>
+<summary>The six steps, in more detail</summary>
 
 1. A labelled issue reaches the **ingress Lambda** as an HMAC-signed webhook, through the GitHub App.
 2. Ingress starts the item's **Step Functions** execution, or resumes one waiting at a gate.
@@ -131,7 +136,7 @@ If anything is wrong along the way, the item stops with a reason, not a guess: `
 5. The job **reports back** through the OIDC callback role, which can only send task success or failure.
 6. **Publish and merge** push the branch, open the PR and merge the verified head. No model is involved.
 
-<sub>Blue: deterministic code (on the optional API route, `dispatch` also makes the tool-less triage and draft calls). Purple: a model at work, tool-less or sandboxed. Grey: storage. Gold: what people see and do on GitHub.</sub>
+</details>
 
 The rule the layout enforces: **the model never gets a way to act.** Every model call is either tool-less with typed output (triage, spec draft, review) or sandboxed with no GitHub write token and no `id-token` (implement). Pushing, opening the PR and merging happen only in Lambdas that make no model call, and jobs report back through the narrow OIDC role, never with a GitHub token.
 
