@@ -11,11 +11,11 @@ gate1 = ["approve"]
 gate2 = ["refuse"]
 
 [issue]
-title = "cloud-check: add docs/cloud-check.md"
+title = "cloud-check: add cloud-check.md"
 body = '''
 ### Files
 
-docs/cloud-check.md
+cloud-check.md
 
 ### What is missing
 
@@ -24,7 +24,7 @@ repository.
 
 ### Expected
 
-A new page, docs/cloud-check.md, headed "Cloud check", says in one
+A new page, cloud-check.md, headed "Cloud check", says in one
 paragraph what the check does. No other file changes.
 
 _Opened by `changeworks cloud-check`: a fixture item, run with the

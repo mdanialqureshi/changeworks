@@ -337,7 +337,7 @@ def test_w06_is_cloud_checks_issue_and_passes_its_judge(
     # nothing merged; the draft PR carries the recorded fixture's page
     world = result.world
     assert world.pr is not None and not world.pr["merged"]
-    assert world.file_at("main", "docs/cloud-check.md") is None
+    assert world.file_at("main", "cloud-check.md") is None
 
 
 def test_w06_records_every_model_step_as_scripted_and_unpaid(
@@ -353,7 +353,7 @@ def test_w06_records_every_model_step_as_scripted_and_unpaid(
     attempt = rows["ATTEMPT#1"]
     assert attempt["paid_usd"] == 0
     assert attempt["usage"]["output_tokens"] == 0
-    assert "docs/cloud-check.md" in attempt["patch"]
+    assert "cloud-check.md" in attempt["patch"]
     assert attempt["claude"]["engine"] == "scripted"
     # history labels the run script, never live
     events, labels = hi.export(result.table.scan())

@@ -367,9 +367,9 @@ def test_the_fixture_issue_matches_the_recorded_answers() -> None:
     draft = json.loads(
         scripted.recorded(scripted.DRAFT).read_text(encoding="utf-8")
     )["structured_output"]
-    assert draft["only_touch"] == ["docs/cloud-check.md"]
-    assert "docs/cloud-check.md" in cc.FIXTURE_TITLE
-    assert "### Files\n\ndocs/cloud-check.md\n" in cc.FIXTURE_BODY
+    assert draft["only_touch"] == ["cloud-check.md"]
+    assert "cloud-check.md" in cc.FIXTURE_TITLE
+    assert "### Files\n\ncloud-check.md\n" in cc.FIXTURE_BODY
 
 
 def test_a_skipped_stage_is_named(aws):

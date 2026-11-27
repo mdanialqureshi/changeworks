@@ -163,7 +163,7 @@ def test_the_recorded_patch_passes_diff_policy_on_any_base(
     scratch.mkdir()
     policy = run_policy(repo, payload, patch_file, scratch)
     assert policy.decision == "check", policy.violations
-    assert [c.path for c in policy.changed] == ["docs/cloud-check.md"]
+    assert [c.path for c in policy.changed] == ["cloud-check.md"]
 
 
 # --- think ----------------------------------------------------------------------
@@ -227,11 +227,11 @@ def test_implement_applies_the_recorded_patch(
     inputs = implement_inputs(tmp_path, fixture_spec())
     out = tmp_path / "out" / "claude.json"
     shaped = scripted.implement(inputs, repo, out, ENV)
-    page = (repo / "docs" / "cloud-check.md").read_text()
+    page = (repo / "cloud-check.md").read_text()
     assert page.startswith("# Cloud check\n")
     assert shaped["engine"] == "scripted" and shaped["subtype"] == "success"
     status = run_git(repo, "status", "--porcelain", "--untracked-files=all")
-    assert status.strip() == "?? docs/cloud-check.md"
+    assert status.strip() == "?? cloud-check.md"
 
 
 def test_implement_refuses_another_spec_and_leaves_the_tree(
@@ -256,8 +256,7 @@ def test_implement_checks_the_spec_hash(repo: Path, tmp_path: Path) -> None:
 def test_implement_fails_when_the_patch_does_not_apply(
     repo: Path, tmp_path: Path
 ) -> None:
-    (repo / "docs").mkdir()
-    (repo / "docs" / "cloud-check.md").write_text("already here\n")
+    (repo / "cloud-check.md").write_text("already here\n")
     run_git(repo, "add", "-A")
     run_git(repo, "commit", "-q", "-m", "page exists")
     inputs = implement_inputs(tmp_path, fixture_spec())
@@ -408,7 +407,7 @@ def test_a_scripted_implement_is_stored_as_scripted_and_unpaid(
     held = table.get(REF.run, attempt_sk(1))
     assert held["engine"] == "scripted"
     assert held["paid_usd"] == 0
-    assert "docs/cloud-check.md" in held["patch"]
+    assert "cloud-check.md" in held["patch"]
 
 
 def test_report_refuses_a_scripted_result_under_a_live_engine(

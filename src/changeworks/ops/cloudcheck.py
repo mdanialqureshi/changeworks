@@ -58,9 +58,13 @@ Rules decided here (the design is silent):
   CI); on timeout the execution is stopped and the check fails.
 - **Polling** every ``poll_s`` seconds (15), through injected ``clock``
   and ``sleep``, so the tests run on a fake clock.
-- **The fixture asks for a new file** (``docs/cloud-check.md``), not an
+- **The fixture asks for a new file** (``cloud-check.md``), not an
   edit: the demo repo's contents are not the factory's to know, and a
-  patch that only adds a file applies to any base tree. The answers to
+  patch that only adds a file applies to any base tree. The file sits
+  at the repo root, not under ``docs/``: a repo whose own check insists
+  that every ``docs/*.md`` page is linked from an index (the demo repo's
+  docs test does) would fail verify on a new docs page, and any ``.md``
+  is still a docs path (``contract.is_docs_path``). The answers to
   it (triage, spec draft, patch, review) ship with the job code in
   ``changeworks/jobs/recorded/cloud-check/`` and are replayed by
   :mod:`changeworks.jobs.scripted`, which refuses any other issue.
@@ -94,11 +98,11 @@ MIN_READINESS = 2
 TIMEOUT_S = 45 * 60
 POLL_S = 15
 
-FIXTURE_TITLE = "cloud-check: add docs/cloud-check.md"
+FIXTURE_TITLE = "cloud-check: add cloud-check.md"
 FIXTURE_BODY = """\
 ### Files
 
-docs/cloud-check.md
+cloud-check.md
 
 ### What is missing
 
@@ -107,7 +111,7 @@ repository.
 
 ### Expected
 
-A new page, docs/cloud-check.md, headed "Cloud check", says in one
+A new page, cloud-check.md, headed "Cloud check", says in one
 paragraph what the check does. No other file changes.
 
 _Opened by `changeworks cloud-check`: a fixture item, run with the

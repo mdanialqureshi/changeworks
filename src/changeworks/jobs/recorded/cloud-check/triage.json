@@ -6,7 +6,7 @@
     "task_class": "docs",
     "risk": "low",
     "refusal": null,
-    "summary": "Add docs/cloud-check.md: one page saying what cloud-check does.",
+    "summary": "Add cloud-check.md: one page saying what cloud-check does.",
     "questions": []
   }
 }
