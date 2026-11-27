@@ -169,6 +169,24 @@ def check_spec(folder: Path) -> str:
     return got
 
 
+def artifact(root: Path, name: str) -> Path:
+    """Where one ``cw-report-*`` artifact's files are under ``root``.
+
+    ``actions/download-artifact`` with ``pattern: cw-report-*`` puts each
+    artifact in ``root/<name>/`` when several match, but extracts a
+    single match straight into ``root``. A think run uploads only
+    ``cw-report-think``, so its ``think.json`` lands at ``root`` (a live
+    run failed ``think_no_output`` on exactly that). The artifacts' file
+    names never overlap, so the flat layout cannot be misread.
+    """
+    folder = root / name
+    if folder.is_dir():
+        return folder
+    if root.is_dir() and not any(root.glob("cw-report-*")):
+        return root
+    return folder
+
+
 def claude_summary(path: Path) -> dict[str, Any] | None:
     """Metadata from Claude Code's ``--output-format json`` result."""
     if not path.is_file():
@@ -261,7 +279,9 @@ def provider_stop(claude: Mapping[str, Any] | None) -> str | None:
 
 def build_implement(root: Path, env: Mapping[str, str]) -> dict[str, Any]:
     """The implement run's output, or StageFailed."""
-    claude = claude_summary(root / "cw-report-implement" / "claude.json")
+    claude = claude_summary(
+        artifact(root, "cw-report-implement") / "claude.json"
+    )
     check_engine(env, claude)
     stop = None
     if env.get("PREPARE_RESULT") == "success":
@@ -269,7 +289,7 @@ def build_implement(root: Path, env: Mapping[str, str]) -> dict[str, Any]:
     if stop is not None:
         output = _base_keys("implement", env)
         output.update(
-            spec_sha256=check_spec(root / "cw-report-inputs"),
+            spec_sha256=check_spec(artifact(root, "cw-report-inputs")),
             base_sha=env.get("BASE_SHA", ""),
             provider_stop=stop,
             record={"claude": claude},
@@ -284,9 +304,11 @@ def build_implement(root: Path, env: Mapping[str, str]) -> dict[str, Any]:
                 f"the {stage} job ended {result or 'without a result'}",
                 claude,
             )
-    inputs = root / "cw-report-inputs"
+    inputs = artifact(root, "cw-report-inputs")
     spec = check_spec(inputs)
-    patch = check_patch(root / "cw-report-implement" / "changes.patch")
+    patch = check_patch(
+        artifact(root, "cw-report-implement") / "changes.patch"
+    )
     readiness_path = inputs / "readiness.json"
     readiness = (
         _read_json(readiness_path) if readiness_path.is_file() else None
@@ -311,14 +333,16 @@ def build_verify(root: Path, env: Mapping[str, str]) -> dict[str, Any]:
     if env.get("VERIFY_RESULT") != "success":
         result = env.get("VERIFY_RESULT") or "unknown"
         raise StageFailed(f"verify_{result}", f"the verify job ended {result}")
-    folder = root / "cw-report-verify"
+    folder = artifact(root, "cw-report-verify")
     spec = check_spec(folder)
     evidence = _read_json(folder / "evidence.json")
     if not isinstance(evidence, dict) or "decision" not in evidence:
         raise StageFailed("bad_result", "evidence has no decision")
     review = None
     if evidence["decision"] == "pass":
-        claude = claude_summary(root / "cw-report-review" / "review.json")
+        claude = claude_summary(
+            artifact(root, "cw-report-review") / "review.json"
+        )
         check_engine(env, claude)
         if env.get("REVIEW_RESULT") != "success":
             result = env.get("REVIEW_RESULT") or "unknown"
@@ -344,7 +368,7 @@ def build_verify(root: Path, env: Mapping[str, str]) -> dict[str, Any]:
 
 def build_think(root: Path, env: Mapping[str, str]) -> dict[str, Any]:
     """A think run's output (the raw structured output), or StageFailed."""
-    claude = claude_summary(root / "cw-report-think" / "think.json")
+    claude = claude_summary(artifact(root, "cw-report-think") / "think.json")
     check_engine(env, claude)
     result = env.get("THINK_RESULT", "")
     if result != "success":

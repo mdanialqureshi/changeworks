@@ -286,3 +286,28 @@ def test_default_opener_gets_the_timeout_by_keyword(
     fetch(tmp_path, ENV)
     assert calls and calls[0][0] is None
     assert isinstance(calls[0][1], (int, float))
+
+
+def test_build_think_reads_a_single_artifact_extracted_flat(
+    tmp_path: Path,
+) -> None:
+    # download-artifact extracts a lone pattern match straight into the
+    # path, with no cw-report-think/ folder: a live think run failed
+    # think_no_output until report read this layout too.
+    (tmp_path / "think.json").write_text(json.dumps(CLAUDE))
+    out = build_think(tmp_path, think_env())
+    assert json.loads(out["record"]["raw"]) == CLAUDE["structured_output"]
+
+
+def test_a_flat_download_never_stands_in_for_another_artifact(
+    tmp_path: Path,
+) -> None:
+    from changeworks.jobs.report import artifact
+
+    (tmp_path / "cw-report-inputs").mkdir()
+    assert (
+        artifact(tmp_path, "cw-report-think") == tmp_path / "cw-report-think"
+    )
+    assert (
+        artifact(tmp_path, "cw-report-inputs") == tmp_path / "cw-report-inputs"
+    )
