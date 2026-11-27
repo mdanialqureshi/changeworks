@@ -399,7 +399,7 @@ Do these in order. Each one is a separate, deliberate step.
 
 ### 3. Install into a target repository
 
-Copy the files in [`templates/`](templates/) into the target repo on its default branch, fill in the placeholders and merge them through code-owner review. [`templates/README.md`](templates/README.md) lists every file, placeholder, secret and variable. Then set the ruleset on `main` (required checks including `changeworks/verify`, up to date before merging, Code Owners review, no force-push).
+Copy the files in [`templates/`](templates/) into the target repo on its default branch, fill in the placeholders and merge them through code-owner review. [`templates/README.md`](templates/README.md) lists every file, placeholder, secret and variable. Then set the ruleset on `main` (required checks including `changeworks/verify`, up to date before merging, Code Owners review, no force-push). Add Repository admin to its bypass list, in "For pull requests only" mode. Without it you can never change a protected file again, such as repinning the factory commit; [`templates/README.md`](templates/README.md#changing-a-protected-file-later) explains why.
 
 ### 4. Run an item
 

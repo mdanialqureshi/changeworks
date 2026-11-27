@@ -54,6 +54,27 @@ full commit SHA, `id-token` outside `report`, the plan token anywhere but
 the `claude` steps' own `env:`, and any `claude` call without the
 lock-down flags and sandbox settings. Its docstring lists every rule.
 
+## Changing a protected file later
+
+The ruleset makes every change to `.github/`, `factory.toml` and the
+other code-owned paths wait for a code-owner review and for
+`changeworks/verify`. Neither can arrive for your own change: GitHub
+never lets a pull request's author approve it, and `changeworks/verify`
+comes only from factory runs. With no bypass, you could never repin
+`__FACTORY_COMMIT__` or edit `CODEOWNERS` again. A direct push is
+refused with `push declined due to repository rule violations`.
+
+The fix: when you create the ruleset, add **Repository admin** to its
+bypass list in **For pull requests only** mode. Then:
+
+1. Open a pull request with the change (never push to `main`).
+2. Read the diff, then merge it with **Merge without waiting for
+   requirements to be met (bypass rules)**.
+
+The factory's App is not an admin, so it still can't merge past the
+ruleset. Every bypass shows on the pull request, and direct pushes stay
+blocked.
+
 ## Why it is shaped this way
 
 - **Only `report` can call back.** It alone has `id-token: write`, holds
