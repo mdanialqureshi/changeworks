@@ -174,3 +174,50 @@ def test_a_prefix_that_disagrees_with_the_ids_is_refused(subject):
     run = runner({"acme/q": template})
     with pytest.raises(subject.SubjectError, match="sub_claim_prefix"):
         subject.subjects(run, ["acme/q"])
+
+
+# --- --deploy: what make diff / make deploy pass as -c oidc_subjects ---------
+
+
+def test_deploy_mode_reads_repos_from_the_environment(subject, capsys):
+    run = runner({"acme/q": custom(), "acme/r": custom()})
+    env = {"CHANGEWORKS_REPOS": " acme/q, acme/r "}
+    code = subject.main(["--deploy"], run, env, role=lambda: True)
+    out = capsys.readouterr().out
+    assert code == 0
+    assert out.count("\n") == 1  # one line, for -c oidc_subjects=
+    assert [s.split(":")[1] for s in json.loads(out)] == ["acme/q", "acme/r"]
+
+
+def test_deploy_mode_refuses_to_drop_a_deployed_callback_role(subject, capsys):
+    code = subject.main(["--deploy"], runner({}), {}, role=lambda: True)
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out == ""
+    assert "CHANGEWORKS_REPOS" in captured.err
+
+
+def test_deploy_mode_allows_a_first_deploy_with_no_repos(subject, capsys):
+    code = subject.main(["--deploy"], runner({}), {}, role=lambda: False)
+    assert code == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+def test_deploy_mode_refuses_when_the_stack_cannot_be_read(subject, capsys):
+    def broken() -> bool:
+        raise RuntimeError("ExpiredToken")
+
+    assert subject.main(["--deploy"], runner({}), {}, role=broken) == 1
+    assert "ExpiredToken" in capsys.readouterr().err
+
+
+def test_a_refusal_in_deploy_mode_prints_nothing_on_stdout(subject, capsys):
+    run = runner({"acme/q": {"use_default": True}})
+    code = subject.main(["--deploy", "acme/q"], run, {}, role=lambda: True)
+    assert code == 1
+    assert capsys.readouterr().out == ""
+
+
+def test_plain_mode_still_needs_a_repo(subject):
+    with pytest.raises(SystemExit):
+        subject.main([], runner({}), {})

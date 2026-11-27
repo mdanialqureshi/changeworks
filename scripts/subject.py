@@ -11,6 +11,14 @@ It prints one JSON list on stdout, ready to paste as ``oidc_subjects``
 in ``cdk.json`` (or pass as ``-c oidc_subjects='[...]'``), and the
 owner and repo IDs it read on stderr. It writes nothing.
 
+``make deploy`` and ``make diff`` call it as ``subject.py --deploy`` and
+pass what it prints as ``-c oidc_subjects=...``. In that mode the repos
+come from ``CHANGEWORKS_REPOS`` (space- or comma-separated) when none
+are given, the list prints on one line, and an empty list is refused
+while the deployed stack still has a callback role: deploying ``[]``
+would delete it, and no job could report back. A first deploy, before
+any repo exists, prints ``[]``.
+
 What it reads (``gh api``, as you):
 
 - ``repos/{owner}/{repo}/actions/oidc/customization/sub``:
@@ -52,10 +60,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -237,7 +246,43 @@ def _run(argv: Sequence[str]) -> tuple[int, str]:
     return done.returncode, done.stdout + done.stderr
 
 
-def main(argv: Sequence[str] | None = None, run: Runner = _run) -> int:
+#: The deployed stack and the output that exists only with a callback role.
+STACK = "Changeworks"
+ROLE_OUTPUT = "CallbackRoleArn"
+
+#: () -> whether the deployed stack has a callback role.
+RoleCheck = Callable[[], bool]
+
+
+def deployed_role() -> bool:
+    """Whether the deployed ``Changeworks`` stack has a callback role."""
+    import boto3  # the infra group's dependency; only --deploy needs it
+
+    cfn = boto3.client("cloudformation")
+    try:
+        stack = cfn.describe_stacks(StackName=STACK)["Stacks"][0]
+    except cfn.exceptions.ClientError as exc:
+        if "does not exist" in str(exc):
+            return False
+        raise
+    return any(
+        o.get("OutputKey") == ROLE_OUTPUT for o in stack.get("Outputs") or []
+    )
+
+
+def env_repos(env: Mapping[str, str]) -> list[str]:
+    """``CHANGEWORKS_REPOS`` split on spaces and commas."""
+    return [
+        r for r in re.split(r"[\s,]+", env.get("CHANGEWORKS_REPOS", "")) if r
+    ]
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    run: Runner = _run,
+    env: Mapping[str, str] | None = None,
+    role: RoleCheck = deployed_role,
+) -> int:
     parser = argparse.ArgumentParser(
         prog="subject.py",
         description=(
@@ -245,10 +290,43 @@ def main(argv: Sequence[str] | None = None, run: Runner = _run) -> int:
             "default branch, for cdk.json's oidc_subjects."
         ),
     )
-    parser.add_argument("repos", nargs="+", metavar="OWNER/NAME")
+    parser.add_argument("repos", nargs="*", metavar="OWNER/NAME")
+    parser.add_argument(
+        "--deploy",
+        action="store_true",
+        help="one-line list for make deploy; repos from CHANGEWORKS_REPOS",
+    )
     args = parser.parse_args(argv)
+    repos = list(args.repos)
+    if args.deploy and not repos:
+        repos = env_repos(os.environ if env is None else env)
+    if not repos:
+        if not args.deploy:
+            parser.error("name at least one OWNER/NAME")
+        try:
+            has_role = role()
+        except Exception as exc:  # noqa: BLE001 - any failure: refuse
+            print(
+                f"subject: cannot read stack {STACK}: {exc}", file=sys.stderr
+            )
+            return 1
+        if has_role:
+            print(
+                f"subject: CHANGEWORKS_REPOS is empty, but stack {STACK} has "
+                "a callback role; deploying [] would delete it and no job "
+                "could report back. Set it first, e.g.\n"
+                "  export CHANGEWORKS_REPOS=<owner>/<demo-repo>",
+                file=sys.stderr,
+            )
+            return 1
+        print(
+            "# no repos yet: deploying without a callback role",
+            file=sys.stderr,
+        )
+        print("[]")
+        return 0
     try:
-        found = subjects(run, args.repos)
+        found = subjects(run, repos)
     except SubjectError as exc:
         print(f"subject: {exc}", file=sys.stderr)
         return 1
@@ -258,7 +336,8 @@ def main(argv: Sequence[str] | None = None, run: Runner = _run) -> int:
             f"{facts.owner_id}, default branch {facts.default_branch}",
             file=sys.stderr,
         )
-    print(json.dumps([sub for _, sub in found], indent=2))
+    subs = [sub for _, sub in found]
+    print(json.dumps(subs) if args.deploy else json.dumps(subs, indent=2))
     return 0
 
 

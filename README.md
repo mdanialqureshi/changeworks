@@ -360,7 +360,10 @@ Do these in order. Each one is a separate, deliberate step.
    export AWS_PROFILE=changeworks
    ```
    That way a root session left in the `default` profile is never used. If root was ever signed in there, drop it with `aws logout --profile default`. `changeworks doctor` prints the profile it checked.
-3. **Deploy the guard first**, before anything that could spend:
+3. **Deploy the guard first**, before anything that could spend. Say where its alerts go, once per terminal like `AWS_PROFILE`, or set it to `none` for no email. It lives in your shell, never in the repo, and `make deploy-guard` refuses while it is unset, because a redeploy without it would delete the email subscriptions:
+   ```bash
+   export CHANGEWORKS_ALERT_EMAIL=<you@example.com>
+   ```
    ```bash
    make deploy-guard
    ```
@@ -368,7 +371,7 @@ Do these in order. Each one is a separate, deliberate step.
    ```bash
    uv run python scripts/app_manifest.py
    ```
-5. **Read the diff, then deploy** (`make deploy` runs `changeworks doctor` first and stops if anything is unsafe):
+5. **Read the diff, then deploy** (`make deploy` runs `changeworks doctor` first and stops if anything is unsafe; with no repos named yet it deploys without a callback role):
    ```bash
    make diff
    ```
@@ -386,6 +389,13 @@ Do these in order. Each one is a separate, deliberate step.
      ```
      ```bash
      uv run python scripts/seed_holdouts.py --table "$TABLE" --dir <holdout-dir> --repo-id <id> --sha <base-sha>
+     ```
+   - **Trust its workflow.** Name the repo and deploy again, so the callback role trusts exactly its `changeworks.yml` (the stack reads the rendered subject with `scripts/subject.py`). From now on `make diff` and `make deploy` refuse while a role exists and this variable is empty, because deploying with no repos would delete the role:
+     ```bash
+     export CHANGEWORKS_REPOS=<owner>/<demo-repo>
+     ```
+     ```bash
+     make deploy
      ```
    - **Name the approvers.** Only logins on this list may add `factory:candidate`, answer Gate 1 or approve Gate 2. It starts empty, so until you set it every label is refused (`refuse_sender` in the ingress log). `gh api user -q .login` prints your login:
      ```bash

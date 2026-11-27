@@ -13,6 +13,16 @@
 PY := uv run --offline
 CDK := npx --no-install cdk
 BUNDLE := build/lambda
+# The exact OIDC subjects of the repos in CHANGEWORKS_REPOS, as one JSON
+# list for `-c oidc_subjects=`. Refuses an empty list while a callback
+# role is deployed: deploying [] would delete it (scripts/subject.py).
+SUBJECTS := $(PY) python scripts/subject.py --deploy
+# The guard stack's optional e-mail for both budget alerts and the
+# breaker. Kept in your shell, never in the repo; set it to `none` to
+# deploy with no e-mail on purpose. Unset, a guard deploy would delete
+# the subscriptions an earlier deploy made, so deploy-guard refuses.
+ALERT_EMAIL := $(strip $(CHANGEWORKS_ALERT_EMAIL))
+ALERT := $(if $(filter-out none,$(ALERT_EMAIL)),-c alert_email=$(ALERT_EMAIL),)
 # Lambda runs Python 3.14 on ARM64 (Graviton): the wheels must match it,
 # not your laptop. manylinux_2_28 is the glibc of Amazon Linux 2023.
 PLATFORM := aarch64-manylinux_2_28
@@ -45,17 +55,24 @@ synth: $(BUNDLE)
 	$(CDK) synth --quiet
 
 diff: $(BUNDLE)
-	$(CDK) diff --all
+	@subs="$$($(SUBJECTS))" && echo "oidc_subjects: $$subs" && \
+		$(CDK) diff --all -c oidc_subjects="$$subs" $(ALERT)
 
 # Owner step B: the Budget ($1 and $5 alerts) and the breaker, before
 # anything that could cost money exists.
 deploy-guard: $(BUNDLE)
-	$(CDK) deploy ChangeworksGuard
+	@test -n "$(ALERT_EMAIL)" || { echo "CHANGEWORKS_ALERT_EMAIL is unset: \
+	export it (your alert address), or set it to none to deploy without \
+	e-mail alerts" >&2; exit 1; }
+	$(CDK) deploy ChangeworksGuard $(ALERT)
 
-# Owner step D: approve the diff `make diff` printed first.
+# Owner step D: approve the diff `make diff` printed first. Set
+# CHANGEWORKS_REPOS (e.g. `export CHANGEWORKS_REPOS=me/demo`) once the
+# target repos exist, so the callback role trusts exactly them.
 deploy: $(BUNDLE)
 	$(PY) changeworks doctor
-	$(CDK) deploy Changeworks
+	@subs="$$($(SUBJECTS))" && echo "oidc_subjects: $$subs" && \
+		$(CDK) deploy Changeworks -c oidc_subjects="$$subs"
 
 # `cdk destroy --all --force`, then a tag and log-group audit that exits
 # non-zero if anything still bills.
