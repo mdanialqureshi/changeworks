@@ -29,6 +29,7 @@ ISSUE = 41
 TABLE = "changeworks-test"
 EXECUTION = f"W-{REPO_ID}-{ISSUE}-1"
 SPEC8 = "1a2b3c4d"
+LOGIN = "Operator-1"
 
 
 class FakeOperator:
@@ -47,6 +48,10 @@ class FakeOperator:
         self.calls.append((name, args))
         if name == self.fail_on:
             raise RuntimeError(name)
+
+    def login(self) -> str:
+        self._log("login")
+        return LOGIN
 
     def repo_id(self, repo: str) -> int:
         self._log("repo_id", repo)
@@ -240,6 +245,9 @@ def aws(monkeypatch: pytest.MonkeyPatch) -> Iterator[DynamoTable]:
             Name=cc.MODELS_PARAM,
             Value='{"default": "claude-haiku-5-5", "route": "api"}',
             Type="String",
+        )
+        ssm.put_parameter(
+            Name=cc.APPROVERS_PARAM, Value=json.dumps([LOGIN]), Type="String"
         )
         ddb = boto3.client("dynamodb", region_name=REGION)
         ddb.create_table(
@@ -458,6 +466,78 @@ def test_preflight_refuses_and_writes_nothing(aws):
     assert models()["route"] == "api"
 
 
+def _approvers(value: str) -> None:
+    boto3.client("ssm", region_name=REGION).put_parameter(
+        Name=cc.APPROVERS_PARAM, Value=value, Type="String", Overwrite=True
+    )
+
+
+def _fix(value: str) -> str:
+    return (
+        "aws ssm put-parameter --name /changeworks/approvers --type String "
+        f"--overwrite --value '{value}'"
+    )
+
+
+def test_an_empty_approver_list_stops_before_any_issue(aws):
+    # a fresh deploy: ingress would refuse the label and the run would
+    # wait out its timeout for an execution that never starts
+    _approvers("[]")
+    gh = FakeOperator()
+    result = check(PlayedSfn(gh, aws), gh)
+    assert not result.ok
+    text = result.summary()
+    assert "FAIL preflight approvers: Operator-1 is not on" in text
+    assert _fix(f'["{LOGIN}"]') in text
+    assert not any(
+        c[0] in ("create_issue", "add_label", "set_variable") for c in gh.calls
+    )
+    assert models()["route"] == "api"
+
+
+def test_a_login_missing_from_the_approvers_fails_and_keeps_the_others(aws):
+    _approvers('["alice", "bob"]')
+    gh = FakeOperator()
+    result = check(PlayedSfn(gh, aws), gh)
+    assert not result.ok
+    text = result.summary()
+    assert 'Operator-1 is not on /changeworks/approvers ["alice", "bob"]' in (
+        text
+    )
+    assert _fix(f'["alice", "bob", "{LOGIN}"]') in text
+    assert not any(c[0] == "create_issue" for c in gh.calls)
+
+
+def test_a_login_on_the_approvers_passes(aws):
+    _approvers(f'["alice", "{LOGIN}"]')
+    result = cc.CloudCheckResult()
+    gh = FakeOperator()
+    cc._preflight(Session(PlayedSfn(gh, aws)), gh, REPO, TABLE, result)
+    assert result.ok, result.summary()
+    assert (
+        "approvers",
+        True,
+        "Operator-1 is on /changeworks/approvers",
+    ) in result.preflight
+
+
+def test_approver_logins_compare_case_insensitively(aws):
+    _approvers('[" OPERATOR-1 "]')
+    result = cc.CloudCheckResult()
+    gh = FakeOperator()
+    cc._preflight(Session(PlayedSfn(gh, aws)), gh, REPO, TABLE, result)
+    assert result.ok, result.summary()
+    assert cc.approver_check('["operator-1"]', "Operator-1")[0]
+    assert not cc.approver_check('["operator-2"]', "Operator-1")[0]
+
+
+def test_a_missing_or_malformed_approver_list_names_the_fix():
+    for raw in (None, "not json", '{"a": 1}', "[1]"):
+        ok, detail = cc.approver_check(raw, "me")
+        assert not ok
+        assert detail.endswith(_fix('["me"]')), detail
+
+
 def test_preflight_with_moto_step_functions_finds_no_machine(aws):
     gh = FakeOperator()
     clock = Clock()
@@ -561,6 +641,7 @@ def test_missing_stages_keeps_order():
 def test_gh_cli_builds_api_calls_and_maps_404():
     calls: list[list[str]] = []
     replies = {
+        ("GET", "user"): (0, '{"login": "Operator-1"}'),
         ("GET", "repos/acme/demo"): (0, '{"id": 501}'),
         ("POST", "repos/acme/demo/issues"): (0, '{"number": 41}'),
         ("GET", "repos/acme/demo/actions/variables/CHANGEWORKS_ENGINE"): (
@@ -580,6 +661,7 @@ def test_gh_cli_builds_api_calls_and_maps_404():
     assert gh.repo_id(REPO) == 501
     assert gh.create_issue(REPO, "t", "b") == 41
     assert calls[1][-4:] == ["-f", "title=t", "-f", "body=b"]
+    assert gh.login() == "Operator-1"
     assert gh.get_variable(REPO, cc.ENGINE_VAR) is None
     gh.set_variable(REPO, cc.ENGINE_VAR, "scripted")
     assert calls[-1][3:] == [

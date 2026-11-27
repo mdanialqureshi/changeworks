@@ -9,7 +9,9 @@ What it does, in order:
 
 1. **Preflight** (reads only): the ``Changeworks`` stack's ``TableName``
    output; the state machine ``changeworks-item`` exists and has no
-   running execution; ``/changeworks/pause`` is ``false``; the demo repo
+   running execution; ``/changeworks/pause`` is ``false``; the operator's
+   ``gh`` login is on ``/changeworks/approvers`` (ingress refuses a
+   ``factory:candidate`` label from anyone else); the demo repo
    has a readiness record at L2 or above (``READY#<repoId>``/``LATEST``),
    a holdout set (``HOLDOUT#<repoId>``/``SET#LATEST``) and no earned
    autonomy (``REPO#<repoId>``/``AUTONOMY`` ``auto_merge`` empty).
@@ -44,6 +46,12 @@ Rules decided here (the design is silent):
 - **Check, never seed.** Missing readiness or holdouts fail preflight
   with the script that seeds them (``scripts/seed_readiness.py``,
   ``scripts/seed_holdouts.py``); cloud-check writes no factory rows.
+- **The operator must be an approver**: cloud-check labels the fixture
+  and answers both gates as the operator, and ingress drops all three
+  from a login not on ``/changeworks/approvers`` (a fresh deploy holds
+  ``[]``). Without this check the run would open an issue and then wait
+  out its whole timeout for an execution that never starts. Logins
+  compare as ``gates._who`` compares them: trimmed, case-folded.
 - **The factory must be idle**: a running execution fails preflight, so
   concurrency 1 holds and the fixture is the only thing in the history.
 - **Needs-info is a failure**: the fixture issue is complete, so a
@@ -90,6 +98,7 @@ TABLE_OUTPUT = "TableName"
 MACHINE_NAME = "changeworks-item"
 PREFIX = "/changeworks"
 PAUSE_PARAM = f"{PREFIX}/pause"
+APPROVERS_PARAM = f"{PREFIX}/approvers"
 MODELS_PARAM = f"{PREFIX}/models"
 ENGINE_VAR = "CHANGEWORKS_ENGINE"
 SCRIPTED = "scripted"
@@ -144,6 +153,7 @@ EXPECTED: tuple[str, ...] = (
 class OperatorGitHub(Protocol):
     """What cloud-check does on GitHub, as the signed-in operator."""
 
+    def login(self) -> str: ...
     def repo_id(self, repo: str) -> int: ...
     def create_issue(self, repo: str, title: str, body: str) -> int: ...
     def add_label(self, repo: str, issue: int, label: str) -> None: ...
@@ -183,6 +193,9 @@ class GhCli:
                 return None
             raise GhError(f"gh api {method} {path} exited {code}")
         return json.loads(text) if text.strip() else None
+
+    def login(self) -> str:
+        return str(self._api("user")["login"])
 
     def repo_id(self, repo: str) -> int:
         return int(self._api(f"repos/{repo}")["id"])
@@ -339,6 +352,43 @@ def missing_stages(seen: Sequence[str]) -> list[str]:
     """The :data:`EXPECTED` states not entered, in order."""
     names = set(seen)
     return [name for name in EXPECTED if name not in names]
+
+
+def approver_check(raw: str | None, login: str) -> tuple[bool, str]:
+    """Is ``login`` on the ``approvers`` JSON ``raw``? (ok, detail).
+
+    Compared trimmed and case-folded, as ``gates._who`` does. A failing
+    detail ends with the ``aws ssm put-parameter`` that fixes it: the
+    logins already listed plus ``login``.
+    """
+    listed: list[str] = []
+    problem = None
+    if raw is None:
+        problem = f"{APPROVERS_PARAM} is missing"
+    else:
+        try:
+            value = json.loads(raw) if raw.strip() else []
+        except json.JSONDecodeError:
+            value = None
+        if not isinstance(value, list) or not all(
+            isinstance(v, str) for v in value
+        ):
+            problem = f"{APPROVERS_PARAM} is not a JSON list of logins"
+        else:
+            listed = [v.strip() for v in value if v.strip()]
+    if problem is None:
+        allowed = {name.casefold() for name in listed}
+        if login.strip().casefold() in allowed:
+            return True, f"{login} is on {APPROVERS_PARAM}"
+        problem = (
+            f"{login} is not on {APPROVERS_PARAM} {json.dumps(listed)}, "
+            "so ingress would refuse the fixture's label"
+        )
+    fixed = json.dumps([*listed, login.strip()])
+    return False, (
+        f"{problem}: aws ssm put-parameter --name {APPROVERS_PARAM} "
+        f"--type String --overwrite --value '{fixed}'"
+    )
 
 
 def with_plan_route(models: str) -> str:
@@ -503,6 +553,13 @@ def _preflight(
             else f"{PAUSE_PARAM} is {pause!r}: `changeworks resume`",
         )
     )
+    try:
+        login = gh.login()
+    except Exception as exc:  # noqa: BLE001
+        checks.append(("approvers", False, f"no gh login: {exc}"))
+    else:
+        raw = _param(session.client("ssm"), APPROVERS_PARAM)
+        checks.append(("approvers", *approver_check(raw, login)))
     name = table_name or _table_output(session.client("cloudformation"))
     if not name:
         checks.append(
