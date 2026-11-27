@@ -147,6 +147,11 @@ def test_callback_role_trusts_exact_subjects_and_two_actions(resources):
     assert actions == {"states:SendTaskSuccess", "states:SendTaskFailure"}
 
 
+def test_callback_role_arn_output_keeps_its_documented_name(t):
+    # templates/README.md tells the learner to copy `CallbackRoleArn`
+    assert "CallbackRoleArn" in t.to_json()["Outputs"]
+
+
 def test_no_subjects_means_no_callback_role_at_all():
     resources = synth().to_json()["Resources"]
     assert not of_type(resources, "AWS::IAM::OIDCProvider")

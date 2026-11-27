@@ -33,8 +33,10 @@ variables → Actions):
   after signing your `notes/guardrails.local.md` (usage credits off).
   Deleting the secret does not invalidate the token.
 - variable `CHANGEWORKS_FETCH_URL`: the holdout-fetch function URL.
-- variable `CHANGEWORKS_CALLBACK_ROLE_ARN`: the stack output
-  `CallbackRoleArn`.
+- secret `CHANGEWORKS_CALLBACK_ROLE_ARN`: the stack output
+  `CallbackRoleArn`. A secret, not a variable, because the ARN holds
+  your AWS account ID and the demo repo's Actions logs are public:
+  GitHub masks secrets in logs, never variables.
 - variable `CHANGEWORKS_ENGINE` (optional; leave unset): `changeworks
   cloud-check` sets it to `scripted` for its run and puts it back
   afterwards. While it is `scripted`, no Claude Code step runs and the

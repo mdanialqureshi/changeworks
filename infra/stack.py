@@ -405,9 +405,12 @@ class Guard(Construct):
                     resources=["*"],
                 )
             )
-            CfnOutput(
+            out = CfnOutput(
                 self, "CallbackRoleArn", value=self.callback_role.role_arn
             )
+            # Keep the documented output name: inside this construct CDK
+            # would prefix it (GuardCallbackRoleArn<hash>).
+            out.override_logical_id("CallbackRoleArn")
 
 
 def _alarm(

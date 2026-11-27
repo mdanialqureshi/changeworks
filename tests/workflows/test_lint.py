@@ -114,6 +114,16 @@ def test_template_token_only_on_the_claude_steps() -> None:
     assert holders == ["implement", "review", "think"]
 
 
+def test_the_callback_role_arn_is_a_masked_secret() -> None:
+    # The ARN holds the account ID and the demo repo's logs are public
+    text = (TEMPLATES / "changeworks.yml").read_text()
+    assert "vars.CHANGEWORKS_CALLBACK_ROLE_ARN" not in text
+    assert (
+        "role-to-assume: ${{ secrets.CHANGEWORKS_CALLBACK_ROLE_ARN }}" in text
+    )
+    assert "mask-aws-account-id: true" in text
+
+
 def test_uv_sync_runs_before_the_claude_step() -> None:
     doc = yaml.safe_load((TEMPLATES / "changeworks.yml").read_text())
     runs = [s.get("run", "") for s in doc["jobs"]["implement"]["steps"]]
