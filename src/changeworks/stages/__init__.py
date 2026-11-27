@@ -130,6 +130,31 @@ def ready_pk(repo_id: int) -> str:
     return f"READY#{repo_id}"
 
 
+#: Readiness signs a person measures (runtime and governance, §3); the
+#: audit reads 1-8 from files and can never see these.
+RUNTIME_SIGNS = range(9, 17)
+
+
+def runtime_signs(value: Any) -> dict[int, bool]:
+    """Signs 9-16 from a readiness record's ``runtime_signs`` field.
+
+    The record stores them as ``{"9": true, ...}`` (string keys, as JSON
+    and DynamoDB maps need); anything else (missing, not a map, a key
+    outside 9-16, a non-bool value) is dropped, never guessed.
+    """
+    if not isinstance(value, Mapping):
+        return {}
+    found: dict[int, bool] = {}
+    for key, ok in value.items():
+        try:
+            number = int(key)
+        except TypeError, ValueError:
+            continue
+        if number in RUNTIME_SIGNS and isinstance(ok, bool):
+            found[number] = ok
+    return dict(sorted(found.items()))
+
+
 def token_sk(gate: str) -> str:
     return f"TOKEN#{gate}"
 

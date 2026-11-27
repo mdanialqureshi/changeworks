@@ -11,7 +11,14 @@ from lambdakit import NONCE, params
 
 from changeworks.jobs import ImplementPayload, ThinkPayload, VerifyPayload
 from changeworks.lambdas import dispatch, holdout
-from changeworks.stages import META, SPEC, approval_sk, attempt_sk
+from changeworks.stages import (
+    LATEST,
+    META,
+    SPEC,
+    approval_sk,
+    attempt_sk,
+    ready_pk,
+)
 from changeworks.state.table import Table, TableLike
 from changeworks.untrusted import spec_hash
 from tests.stages.stagekit import BASE, BUG_PATCH, EXECUTION, NOW, PK, RUN
@@ -107,6 +114,35 @@ def test_implement_payload_once(any_table: TableLike) -> None:
     assert payload.task_class == "bug"
     status, body = call(any_table, request("implement"))
     assert (status, body) == (403, {"error": "forbidden"})
+
+
+def test_implement_payload_carries_the_measured_runtime_signs(
+    any_table: TableLike,
+) -> None:
+    # prepare takes signs 9-16 only from this payload; without them its
+    # re-audit (and store) dropped a seeded L3 repo to L1.
+    seed(any_table, "implement")
+    any_table.put(
+        {
+            "pk": ready_pk(501),
+            "sk": LATEST,
+            "level": 3,
+            "runtime_signs": {"9": True, "10": True, "12": False, "x": True},
+        }
+    )
+    status, body = call(any_table, request("implement"))
+    assert status == 200
+    payload = ImplementPayload.model_validate(body)
+    assert payload.runtime_signs == {9: True, 10: True, 12: False}
+
+
+def test_implement_payload_with_no_readiness_record_has_no_signs(
+    any_table: TableLike,
+) -> None:
+    seed(any_table, "implement")
+    status, body = call(any_table, request("implement"))
+    assert status == 200
+    assert ImplementPayload.model_validate(body).runtime_signs == {}
 
 
 def test_verify_payload_has_the_patch_holdouts_and_base(

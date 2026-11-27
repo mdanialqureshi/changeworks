@@ -109,6 +109,9 @@ def record_fields(
         "level": int(audit["level"]),
         "unlocks": [str(c) for c in audit.get("unlocks") or []],
         "signs": list(audit.get("signs") or []),
+        # signs 9-16 as measured: the holdout Lambda passes them to every
+        # implement run, so its re-audit keeps this level (store.py)
+        "runtime_signs": dict(audit.get("runtime_signs") or {}),
         "sha": sha,
         "execution": "seed",
         "at": iso(now),

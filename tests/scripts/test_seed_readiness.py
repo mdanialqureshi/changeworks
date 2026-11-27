@@ -69,10 +69,13 @@ def test_the_record_matches_what_store_writes(seed_readiness, tmp_path):
         "level",
         "unlocks",
         "signs",
+        "runtime_signs",
         "sha",
         "execution",
         "at",
     }
+    # the measured signs 9-16 are kept, so later re-audits can reuse them
+    assert fields["runtime_signs"] == ALL_RUNTIME
     assert fields["level"] == 3 and fields["sha"] == SHA
     assert "small-feature" in fields["unlocks"]
     assert fields["execution"] == "seed"

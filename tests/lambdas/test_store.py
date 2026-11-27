@@ -242,6 +242,67 @@ def test_implement_writes_the_attempt_and_readiness(
     assert again == result
 
 
+FILE_SIGNS_OK = [
+    {"number": n, "name": f"sign {n}", "ok": True} for n in range(1, 9)
+]
+MEASURED = {str(n): True for n in range(9, 17)}
+
+
+def reaudit_cb(**readiness: Any) -> dict[str, Any]:
+    callback = implement_cb()
+    callback["record"]["readiness"] = {
+        "level": 1,
+        "unlocks": [],
+        "signs": FILE_SIGNS_OK,
+        **readiness,
+    }
+    return callback
+
+
+def test_a_reaudit_without_runtime_signs_keeps_the_measured_level() -> None:
+    # A live run dropped the demo repo from its seeded L3 to L1: prepare
+    # re-audited only the files (signs 9-16 never reached it) and store
+    # wrote that over the seed, so the next item was R-NOT-READY.
+    table = Table()
+    seed_spec(table)
+    table.put({"pk": RUN, "sk": RESERVATION, "route": "plan"})
+    table.put(
+        {
+            "pk": ready_pk(REPO_ID),
+            "sk": LATEST,
+            "level": 3,
+            "runtime_signs": MEASURED,
+        }
+    )
+    run(table, event("implement", reaudit_cb()))
+    for sk in (BASE, LATEST):
+        held = table.get(ready_pk(REPO_ID), sk)
+        assert held["level"] == 3
+        assert "small-feature" in held["unlocks"]
+        assert held["runtime_signs"] == MEASURED
+
+
+def test_runtime_signs_the_audit_measured_are_stored_as_they_are() -> None:
+    table = Table()
+    seed_spec(table)
+    table.put({"pk": RUN, "sk": RESERVATION, "route": "plan"})
+    some = {"9": True, "10": True, "11": True, "12": False}
+    run(table, event("implement", reaudit_cb(level=2, runtime_signs=some)))
+    held = table.get(ready_pk(REPO_ID), LATEST)
+    assert held["level"] == 2
+    assert held["runtime_signs"] == some
+
+
+def test_with_nothing_measured_a_files_only_audit_stays_as_it_is() -> None:
+    table = Table()
+    seed_spec(table)
+    table.put({"pk": RUN, "sk": RESERVATION, "route": "plan"})
+    run(table, event("implement", reaudit_cb()))
+    held = table.get(ready_pk(REPO_ID), LATEST)
+    assert held["level"] == 1
+    assert held["runtime_signs"] == {}
+
+
 def test_api_route_attempt_is_paid_at_list_price() -> None:
     table = Table()
     seed_spec(table)

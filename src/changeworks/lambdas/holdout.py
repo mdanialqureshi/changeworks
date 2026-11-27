@@ -53,6 +53,7 @@ from changeworks.jobs import (
 )
 from changeworks.lambdas import common
 from changeworks.stages import (
+    LATEST,
     META,
     SPEC,
     ItemRef,
@@ -60,6 +61,8 @@ from changeworks.stages import (
     attempt_sk,
     get_fields,
     iso,
+    ready_pk,
+    runtime_signs,
 )
 from changeworks.state.table import IF_ABSENT, ConditionFailed, TableLike
 
@@ -175,10 +178,24 @@ def _serve(
                 task_class=spec["class"],
                 spec=spec["text"],
                 spec_sha256=spec["spec_hash"],
+                runtime_signs=_runtime_signs(table, ref),
             ).model_dump(mode="json")
         return _verify(table, ref, held, spec)
     except (ValidationError, KeyError, TypeError, ValueError) as exc:
         raise Refused(f"payload does not fit: {type(exc).__name__}") from None
+
+
+def _runtime_signs(table: TableLike, ref: ItemRef) -> dict[int, bool]:
+    """The last measured signs 9-16, so prepare's re-audit keeps them.
+
+    ``prepare`` reads signs 1-8 from the files and takes 9-16 only from
+    the payload. Without them every implement run audits the repo as if
+    nobody had measured anything, and ``store`` writes that lower level
+    over the seeded one (a live run dropped the demo from L3 to L1).
+    """
+    return runtime_signs(
+        get_fields(table, ready_pk(ref.repo_id), LATEST).get("runtime_signs")
+    )
 
 
 def _approved_spec(table: TableLike, ref: ItemRef) -> dict[str, Any]:

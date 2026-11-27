@@ -65,6 +65,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from changeworks.contract import allowed_classes, readiness_level
 from changeworks.errors import map_provider_error, reset_at
 from changeworks.jobs.report import (
     CALLBACKS,
@@ -85,6 +86,7 @@ from changeworks.stages import (
     ready_pk,
     replace,
     review_sk,
+    runtime_signs,
     update,
     verify_sk,
 )
@@ -375,16 +377,47 @@ def _readiness(
     level = ready.get("level")
     if isinstance(level, bool) or not isinstance(level, int):
         return
+    unlocks = [str(c) for c in ready.get("unlocks") or []]
+    measured = runtime_signs(ready.get("runtime_signs"))
+    if not measured:
+        # An audit without signs 9-16 (a job from before they were
+        # passed, or a lost payload) would lower the level only because
+        # nobody re-measured them: carry the last measured ones forward
+        # and recompute the level from those and this audit's files.
+        previous = get_fields(table, ready_pk(ref.repo_id), LATEST)
+        measured = runtime_signs(previous.get("runtime_signs"))
+        files = _file_signs(ready.get("signs"))
+        if measured and files is not None:
+            level = int(readiness_level(files | measured))
+            unlocks = sorted(str(c) for c in allowed_classes(level))
     fields = {
         "level": level,
-        "unlocks": [str(c) for c in ready.get("unlocks") or []],
+        "unlocks": unlocks,
         "signs": common.dynamo_safe(ready.get("signs") or []),
+        "runtime_signs": {str(n): ok for n, ok in measured.items()},
         "sha": parsed.base_sha,
         "execution": ref.execution,
         "at": iso(when),
     }
     replace(table, ready_pk(ref.repo_id), parsed.base_sha, **fields)
     replace(table, ready_pk(ref.repo_id), LATEST, **fields)
+
+
+def _file_signs(value: Any) -> dict[int, bool] | None:
+    """Signs 1-8 from an audit's ``signs`` list; None if it is malformed."""
+    if not isinstance(value, list):
+        return None
+    found: dict[int, bool] = {}
+    for sign in value:
+        if not isinstance(sign, Mapping):
+            return None
+        number, ok = sign.get("number"), sign.get("ok")
+        if isinstance(number, bool) or not isinstance(number, int):
+            return None
+        if not 1 <= number <= 8 or not isinstance(ok, bool):
+            return None
+        found[number] = ok
+    return found
 
 
 # --- verify ----------------------------------------------------------------------
