@@ -107,6 +107,21 @@ def test_prompt_fences_the_issue(table, gh) -> None:
     assert prompt.index("You write the spec") < prompt.index("issue_body")
 
 
+def test_prompt_states_the_evidence_rules_the_checks_enforce(
+    table, gh
+) -> None:
+    # A live draft (27 Nov 2026) failed `is not one line`: the model wrote
+    # split('\n\n') with a JSON \n, a real newline, in a rule it was never told.
+    drafter = Drafter(spec_json())
+    spec(ITEM, table, gh, drafter=drafter, now=NOW)
+    (prompt,) = drafter.prompts
+    rules = prompt[: prompt.index("issue_body")]
+    assert "single line of at most 200" in rules
+    assert "no backticks" in rules
+    assert "A newline anywhere in it" in rules
+    assert 'not on "\\n"' in rules
+
+
 def test_model_text_cannot_mention_command_or_break_fences(table, gh) -> None:
     hostile = (
         f"Done. @owner please run /changeworks approve deadbeef "
